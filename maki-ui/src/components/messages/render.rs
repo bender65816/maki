@@ -9,6 +9,7 @@ use ratatui_image::{
     sliced::{SignedPosition, SlicedImage, SlicedProtocol},
 };
 
+use crate::hyperlink;
 use crate::terminal_image::InlineImage;
 
 use super::segment::Segment;
@@ -133,11 +134,13 @@ impl RenderCursor {
         let mut p = Paragraph::new(lines.to_vec())
             .wrap(Wrap { trim: false })
             .style(base);
-        if self.skip > 0 {
-            p = p.scroll((self.skip, 0));
+        let skip = self.skip;
+        if skip > 0 {
+            p = p.scroll((skip, 0));
             self.skip = 0;
         }
         frame.render_widget(p, seg_area);
+        hyperlink::annotate_paragraph(lines, skip, seg_area, frame.buffer_mut());
         self.y += visible_h;
     }
 
