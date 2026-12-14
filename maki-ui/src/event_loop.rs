@@ -87,6 +87,7 @@ use crate::decor_worker;
 use crate::input::InputReader;
 use crate::present::{Caret, present};
 use crate::repaint::{Dirty, FRAME_BUDGET, IDLE_POLL};
+use crate::tab_title::TabTitle;
 use crate::{AppSession, OpenSession};
 
 use crate::storage_writer::StorageWriter;
@@ -663,6 +664,7 @@ pub(crate) struct EventLoop<'t> {
     focus: Focus,
     notifier: Option<terminal::TerminalNotifier>,
     program_status: Option<ProgramStatusReporter>,
+    tab_title: TabTitle,
     ctx: SpawnCtx,
     slots: ModelSlots,
     input: InputReader,
@@ -1096,6 +1098,7 @@ impl<'t> EventLoop<'t> {
             focus: Focus::default(),
             notifier,
             program_status,
+            tab_title: TabTitle::new(),
             ctx,
             slots,
             input: InputReader::new().context("watch terminal input")?,
@@ -1428,6 +1431,7 @@ impl<'t> EventLoop<'t> {
                 if let Err(error) = terminal::set_window_title(&title) {
                     warn!(%error, "failed to set window title");
                 }
+                self.tab_title.set(&title);
             }
             UiAction::OpenEditor { path, reply_tx } => {
                 let code = self.open_editor(self.focused, &path);
@@ -2857,6 +2861,7 @@ impl<'t> EventLoop<'t> {
                 &removals,
             );
         }
+        self.tab_title.restore();
         if !self.sessions[self.focused].app.exits_on_done() {
             self.clear_program_status();
         }
