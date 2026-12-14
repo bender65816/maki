@@ -2993,10 +2993,10 @@ fn cancelling_from_inside_a_subagent_reports_cancelled() {
 }
 
 const OVERLAY_BLOCKED_KEYS: &[KeyEvent] = &[
-    kb::SCROLL_HALF_UP.to_key_event(),
-    kb::SCROLL_HALF_DOWN.to_key_event(),
     kb::SCROLL_PAGE_UP.to_key_event(),
     kb::SCROLL_PAGE_DOWN.to_key_event(),
+    kb::SCROLL_TOP.to_key_event(),
+    kb::SCROLL_BOTTOM.to_key_event(),
     kb::HELP.to_key_event(),
 ];
 

@@ -351,18 +351,18 @@ fn rebuild(panel: &mut MessagesPanel) {
 }
 
 #[test]
-fn ctrl_d_to_bottom_re_enables_auto_scroll() {
+fn page_scroll_to_bottom_re_enables_auto_scroll() {
     let mut panel = MessagesPanel::new(UiConfig::default(), EventHandle::disconnected_for_test());
     panel.streaming_text.set_buffer(&"a\n".repeat(30));
     render(&mut panel, 80, 10);
     assert!(panel.auto_scroll);
 
-    let half = panel.half_page();
-    panel.scroll(half);
+    let page = panel.page();
+    panel.scroll(page);
     render(&mut panel, 80, 10);
     assert!(!panel.auto_scroll);
 
-    panel.scroll(-half);
+    panel.scroll(-page);
     render(&mut panel, 80, 10);
     assert!(panel.auto_scroll);
 }

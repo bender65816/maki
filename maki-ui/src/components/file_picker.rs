@@ -218,6 +218,8 @@ impl FilePickerModal {
             }
             KeyCode::Up => move_selection(s, -1),
             KeyCode::Down => move_selection(s, 1),
+            KeyCode::PageUp => move_selection(s, -(s.viewport_height.max(1) as isize)),
+            KeyCode::PageDown => move_selection(s, s.viewport_height.max(1) as isize),
             KeyCode::Backspace => {
                 s.search.remove_char();
                 reparse_pattern(s);
@@ -230,11 +232,9 @@ impl FilePickerModal {
                 s.search.remove_word_before_cursor();
                 reparse_pattern(s);
             }
-            _ if key::SCROLL_HALF_UP.matches(key) => {
-                move_selection(s, -((s.viewport_height / 2).max(1) as isize))
-            }
-            _ if key::SCROLL_HALF_DOWN.matches(key) => {
-                move_selection(s, (s.viewport_height / 2).max(1) as isize)
+            _ if key::DELETE_LINE.matches(key) => {
+                s.search.kill_to_start_of_line();
+                reparse_pattern(s);
             }
             _ if key::SCROLL_LINE_UP.matches(key) => move_selection(s, -1),
             _ if key::SCROLL_LINE_DOWN.matches(key) => move_selection(s, 1),
