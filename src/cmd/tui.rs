@@ -1,5 +1,5 @@
 use std::env;
-use std::io::{self, IsTerminal, Read};
+use std::io::{self, IsTerminal, Read, Write};
 use std::path::Path;
 use std::sync::Arc;
 use std::thread::{self, JoinHandle};
@@ -535,12 +535,20 @@ pub async fn run(mut cli: Cli, mut legacy_notice: Option<String>) -> Result<()> 
 
         match outcome {
             RunOutcome::Exit { session_id, code } => {
+                if io::stdout().is_terminal() {
+                    let mut out = io::stdout().lock();
+                    let _ = out.write_all(b"\x1b]2;\x07\x1b]1;\x07\x1b[0m\x1b[2J\x1b[H");
+                    let _ = out.flush();
+                }
                 if let Some(session_id) = session_id {
                     let argv0 = env::args_os().next().unwrap_or_default();
-                    eprintln!(
-                        "Resume session:\n\n  {} -r {session_id}",
+                    let mut err = io::stderr().lock();
+                    let _ = writeln!(
+                        err,
+                        "Resume session:\n\n  {} -r {session_id}\n",
                         argv0.to_string_lossy()
                     );
+                    let _ = err.flush();
                 }
                 let started = Instant::now();
                 drop(stack);
