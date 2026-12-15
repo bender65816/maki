@@ -14,6 +14,7 @@ const MAX_TITLE_CHARS: usize = 120;
 /// Slot 1 of XTPUSHTITLE/XTPOPTITLE saves and restores the icon/tab title
 /// separately from the window title stack (slot 2) managed in `terminal.rs`.
 const PUSH_ICON_TITLE_SEQUENCE: &str = "\u{1b}[22;1t";
+const CLEAR_ICON_TITLE_SEQUENCE: &str = "\u{1b}]1;\u{7}";
 const POP_ICON_TITLE_SEQUENCE: &str = "\u{1b}[23;1t";
 const TMUX_CMD_TIMEOUT: Duration = Duration::from_millis(500);
 const TMUX_WINDOW_STATE_FORMAT: &str = "#{automatic-rename}\t#{window_name}";
@@ -92,6 +93,7 @@ impl TabTitle {
             TabTitleMode::Tmux(tmux) => tmux.restore(),
             TabTitleMode::Direct { pushed } => {
                 if *pushed && stdout().is_terminal() {
+                    let _ = write_stdout(CLEAR_ICON_TITLE_SEQUENCE);
                     let _ = write_stdout(POP_ICON_TITLE_SEQUENCE);
                 }
                 *pushed = false;
@@ -177,6 +179,7 @@ impl TmuxTabTitle {
         // so run the final restore synchronously.
         match original {
             OriginalTmuxTitle::AutoRename => {
+                run_tmux_sync(&["rename-window", "-t", &self.pane, "--", ""]);
                 run_tmux_sync(&[
                     "set-window-option",
                     "-t",
@@ -254,6 +257,7 @@ async fn query_tmux_window_state(pane: &str) -> Option<OriginalTmuxTitle> {
 async fn restore_tmux_async(pane: &str, state: &OriginalTmuxTitle) {
     match state {
         OriginalTmuxTitle::AutoRename => {
+            run_tmux_async(&["rename-window", "-t", pane, "--", ""]).await;
             run_tmux_async(&["set-window-option", "-t", pane, "automatic-rename", "on"]).await;
         }
         OriginalTmuxTitle::Manual(name) => {
