@@ -2876,6 +2876,74 @@ mod tests {
         );
     }
 
+    #[test]
+    fn sessions_syncs_window_title_on_focus_and_rename() {
+        let lua = Lua::new();
+        load_picker(
+            &lua,
+            &[ESC],
+            r#"
+            local live_sessions = {
+                { id = "newest", title = "newest", updated_at = 3, focused = true },
+                { id = "middle", title = "middle", updated_at = 2, focused = false },
+            }
+            local titles = {}
+            local autocmds = {}
+            local function set_focused(id)
+                for _, s in ipairs(live_sessions) do
+                    s.focused = (s.id == id)
+                end
+            end
+            maki = {
+                session = {
+                    live = function() return live_sessions end,
+                    list = function() return {} end,
+                    focus = function() return true end,
+                    new = function() return true end,
+                    delete = function() return true end,
+                },
+                async = { run = function(fn) fn() end },
+                ui = {
+                    buf = function() return { set_lines = function() end } end,
+                    open_win = function() return fake_win(picker_keys) end,
+                    flash = error,
+                    set_window_title = function(t) titles[#titles + 1] = t end,
+                },
+                api = {
+                    create_autocmd = function(ev, opts) autocmds[ev] = opts.callback end,
+                    register_command = function() end,
+                },
+                keymap = { set = function() end },
+            }
+            test_state = { titles = titles, autocmds = autocmds, set_focused = set_focused }
+        "#,
+            &[],
+            include_str!("../../../plugins/sessions/init.lua"),
+        );
+
+        lua.load(
+            r#"
+            test_state.set_focused("middle")
+            test_state.autocmds["SessionFocusChanged"]({})
+            assert(test_state.titles[#test_state.titles] == "maki: middle",
+                "focus title got: " .. tostring(test_state.titles[#test_state.titles]))
+            local count = #test_state.titles
+            test_state.autocmds["SessionFocusChanged"]({})
+            assert(#test_state.titles == count, "duplicate title must not re-emit")
+            test_state.autocmds["SessionTitleChanged"]({ data = { title = "ignored", focused = false } })
+            assert(#test_state.titles == count, "unfocused title change must be ignored")
+            test_state.autocmds["SessionTitleChanged"]({ data = { title = "Refactor parser", focused = true } })
+            assert(test_state.titles[#test_state.titles] == "maki: Refactor parser",
+                "focused rename got: " .. tostring(test_state.titles[#test_state.titles]))
+            test_state.autocmds["SessionTitleChanged"]({ data = { title = "   ", focused = true } })
+            assert(test_state.titles[#test_state.titles] == "maki",
+                "blank title must fall back to maki, got: " .. tostring(test_state.titles[#test_state.titles]))
+        "#,
+        )
+        .exec()
+        .unwrap();
+    }
+
     /// Runs `plugins/sessions/init.lua` against a fake `maki` whose live
     /// sessions are `RECENCY_ORDER`, and presses {keys}. The fake records the
     /// last `maki.session` focus, new or delete as `called` and the session it

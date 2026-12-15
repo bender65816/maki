@@ -544,6 +544,58 @@ local function open()
   until filter == nil
 end
 
+local last_window_title = nil
+
+local function format_window_title(title)
+  local trimmed = type(title) == "string" and title:match("^%s*(.-)%s*$") or ""
+  if trimmed == "" then
+    return "maki"
+  end
+  return "maki: " .. trimmed
+end
+
+local function sync_window_title(title)
+  if not maki.ui.set_window_title then
+    return
+  end
+  local formatted = format_window_title(title)
+  if formatted == last_window_title then
+    return
+  end
+  last_window_title = formatted
+  maki.ui.set_window_title(formatted)
+end
+
+local function refresh_focused_title()
+  maki.async.run(function()
+    local live, live_err = maki.session.live()
+    if live_err or not live then
+      return
+    end
+    for _, s in ipairs(live) do
+      if s.focused then
+        sync_window_title(s.title)
+        return
+      end
+    end
+  end)
+end
+
+maki.api.create_autocmd("SessionTitleChanged", {
+  callback = function(ev)
+    local d = ev.data or {}
+    if d.focused then
+      sync_window_title(d.title)
+    end
+  end,
+})
+
+maki.api.create_autocmd("SessionFocusChanged", {
+  callback = function()
+    refresh_focused_title()
+  end,
+})
+
 -- A background agent flipping state deserves a heads-up even with the picker
 -- closed, so the flash names the session and where to find it. Autocmds run
 -- synchronously while refresh needs an async roundtrip, so the dirty flag
