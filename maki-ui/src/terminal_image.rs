@@ -1,13 +1,15 @@
+use std::collections::HashMap;
+use std::collections::hash_map::Entry;
 use std::fmt::Write as _;
 use std::io::{Cursor, IsTerminal, stdout};
 use std::num::NonZeroU16;
-use std::sync::LazyLock;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::Sender;
+use std::sync::{LazyLock, Mutex};
 
 use base64::{Engine, engine::general_purpose::STANDARD};
 use color_eyre::eyre::{Result, ensure};
-use image::codecs::png::PngEncoder;
+use image::codecs::jpeg::JpegEncoder;
 use image::imageops::FilterType;
 use image::{
     ColorType, DynamicImage, ImageDecoder, ImageEncoder, ImageReader, Limits, Rgb, RgbImage,
@@ -39,6 +41,9 @@ const ITERM2_HEADER_SLACK: usize = 128;
 /// and stepping right keeps the cursor aligned with our `ForcedWidth(1)` cell.
 const ITERM2_PREFIX: &str = "\x1b7\x1b]1337;File=inline=1;";
 const ITERM2_SUFFIX: &str = "\x07\x1b8\x1b[1C";
+const ITERM2_JPEG_QUALITIES: [u8; 3] = [85, 70, 55];
+/// Keeps base64 OSC 1337 payloads safely below iTerm2's 1 MiB OSC truncation limit.
+const MAX_ITERM2_IMAGE_BYTES: usize = 512 * 1024;
 static GENERATION: AtomicU64 = AtomicU64::new(0);
 
 /// Decoding gets a thread of its own rather than the highlight one: that one
@@ -80,43 +85,65 @@ pub(crate) fn picker(inline_images: bool) -> Option<ImagePicker> {
     Some(ImagePicker::Ratatui(picker))
 }
 
-/// Pre-sliced 1-row lossless PNG OSC 1337 strips for `tmux -CC`, encoded on the
-/// background decode thread so scrolling indexes pre-built rows in O(visible_rows)
-/// with no UI-thread encoding and each strip stays well below iTerm2's 1 MiB OSC cap.
+/// Single-image JPEG OSC 1337 protocol for `tmux -CC` with lazy clipped-slice
+/// caching. Emitting one OSC 1337 per visible image (instead of one per row)
+/// avoids iTerm2's per-file main-thread download pause flicker on scroll, and
+/// `preserveAspectRatio=1` prevents Y-squashing when tmux's default 16x32 cell
+/// metrics disagree with iTerm2's real font proportions.
 pub(crate) struct TmuxIterm2Image {
     width: u16,
-    rows: Box<[String]>,
+    height: u16,
+    font_h: u32,
+    canvas: RgbImage,
+    cache: Mutex<HashMap<(u16, u16), String>>,
 }
 
 impl TmuxIterm2Image {
     pub(crate) fn size(&self) -> Size {
-        Size::new(self.width, self.rows.len() as u16)
+        Size::new(self.width, self.height)
     }
 
     pub(crate) fn render(&self, skip: u16, area: Rect, buf: &mut Buffer) {
-        if self.width == 0 || self.width > area.width || area.height == 0 {
+        if self.width == 0 || self.width > area.width || area.height == 0 || skip >= self.height {
             return;
         }
-        // Anchor each row's OSC 1337 strip at the left cell and mark the rest
-        // of the row `Skip` so ratatui does not overwrite the strip with spaces.
-        for (offset, seq) in self
-            .rows
-            .iter()
-            .skip(usize::from(skip))
-            .take(usize::from(area.height))
-            .enumerate()
-        {
-            let y = area.y + offset as u16;
-            if let Some(cell) = buf.cell_mut((area.x, y)) {
-                cell.set_symbol(seq)
-                    .set_diff_option(CellDiffOption::ForcedWidth(NonZeroU16::MIN));
+        let visible_rows = area.height.min(self.height - skip);
+        let mut cache = self.cache.lock().unwrap_or_else(|e| e.into_inner());
+        let seq = match cache.entry((skip, visible_rows)) {
+            Entry::Occupied(entry) => entry.into_mut(),
+            Entry::Vacant(entry) => {
+                let Some(encoded) = self.encode_slice(skip, visible_rows) else {
+                    return;
+                };
+                entry.insert(encoded)
             }
-            for x in (area.x + 1)..(area.x + self.width) {
+        };
+        if let Some(cell) = buf.cell_mut((area.x, area.y)) {
+            cell.set_symbol(seq)
+                .set_diff_option(CellDiffOption::ForcedWidth(NonZeroU16::MIN));
+        }
+        drop(cache);
+        for y in area.y..(area.y + visible_rows) {
+            for x in area.x..(area.x + self.width) {
+                if x == area.x && y == area.y {
+                    continue;
+                }
                 if let Some(cell) = buf.cell_mut((x, y)) {
                     cell.set_diff_option(CellDiffOption::Skip);
                 }
             }
         }
+    }
+
+    fn encode_slice(&self, skip: u16, visible_rows: u16) -> Option<String> {
+        let y_start = usize::from(skip) * self.font_h as usize;
+        let px_h = u32::from(visible_rows) * self.font_h;
+        let row_bytes = self.canvas.width() as usize * RGB_BYTES_PER_PIXEL;
+        let start = y_start * row_bytes;
+        let end = start + px_h as usize * row_bytes;
+        let raw = &self.canvas.as_raw()[start..end];
+        let jpeg = encode_rgb_jpeg(raw, self.canvas.width(), px_h).ok()?;
+        Some(format_iterm2_sequence(&jpeg, self.width, visible_rows))
     }
 }
 
@@ -355,11 +382,29 @@ fn composite_opaque(image: &DynamicImage, width: u32, height: u32, bg: [u8; 3]) 
     canvas
 }
 
-/// Uses cell units (`width=cols;height=1`), raw OSC 1337, and DECSC/DECRC
-/// cursor framing rather than ratatui-image's pixel units and tmux DCS wrapper:
-/// under `tmux -CC`, tmux's `TIOCGWINSZ` reports default 16x32 metrics that
-/// disagree with iTerm2's real font size, DCS `tmux;` wrappers corrupt iTerm2's
-/// control-mode parser, and iTerm2 ignores `doNotMoveCursor=1`.
+fn encode_rgb_jpeg(raw: &[u8], width: u32, height: u32) -> Result<Vec<u8>> {
+    let mut jpeg = Vec::new();
+    for quality in ITERM2_JPEG_QUALITIES {
+        jpeg.clear();
+        JpegEncoder::new_with_quality(&mut jpeg, quality).write_image(
+            raw,
+            width,
+            height,
+            ColorType::Rgb8.into(),
+        )?;
+        if jpeg.len() <= MAX_ITERM2_IMAGE_BYTES {
+            break;
+        }
+    }
+    Ok(jpeg)
+}
+
+/// Uses cell units (`width=cols;height=rows`), JPEG encoding,
+/// `preserveAspectRatio=1`, and DECSC/DECRC cursor framing rather than
+/// ratatui-image's pixel units and tmux DCS wrapper: under `tmux -CC`, tmux's
+/// `TIOCGWINSZ` reports default 16x32 metrics that disagree with iTerm2's real
+/// font size, DCS `tmux;` wrappers corrupt iTerm2's control-mode parser, and
+/// iTerm2 ignores `doNotMoveCursor=1`.
 fn encode_tmux_iterm2(
     image: DynamicImage,
     font: FontSize,
@@ -383,33 +428,28 @@ fn encode_tmux_iterm2(
     let canvas_w = u32::from(cols) * font_w;
     let canvas_h = u32::from(rows) * font_h;
     let canvas = composite_opaque(&resized, canvas_w, canvas_h, background_rgb());
+    let jpeg = encode_rgb_jpeg(canvas.as_raw(), canvas_w, canvas_h)?;
 
-    let row_bytes = canvas_w as usize * RGB_BYTES_PER_PIXEL;
-    let strip_bytes = font_h as usize * row_bytes;
-    let raw = canvas.as_raw();
-    let mut png = Vec::new();
-    let mut strips = Vec::with_capacity(usize::from(rows));
-    for row in 0..usize::from(rows) {
-        png.clear();
-        let slice = &raw[(row * strip_bytes)..((row + 1) * strip_bytes)];
-        PngEncoder::new(&mut png).write_image(slice, canvas_w, font_h, ColorType::Rgb8.into())?;
-        strips.push(format_iterm2_row(&png, cols));
-    }
+    let mut cache = HashMap::new();
+    cache.insert((0, rows), format_iterm2_sequence(&jpeg, cols, rows));
 
     Ok(TmuxIterm2Image {
         width: cols,
-        rows: strips.into_boxed_slice(),
+        height: rows,
+        font_h,
+        canvas,
+        cache: Mutex::new(cache),
     })
 }
 
-fn format_iterm2_row(png: &[u8], cols: u16) -> String {
-    let mut seq = String::with_capacity(ITERM2_HEADER_SLACK + png.len().div_ceil(3) * 4);
+fn format_iterm2_sequence(data: &[u8], cols: u16, rows: u16) -> String {
+    let mut seq = String::with_capacity(ITERM2_HEADER_SLACK + data.len().div_ceil(3) * 4);
     let _ = write!(
         seq,
-        "{ITERM2_PREFIX}size={};width={cols};height=1;preserveAspectRatio=0;doNotMoveCursor=1:",
-        png.len(),
+        "{ITERM2_PREFIX}size={};width={cols};height={rows};preserveAspectRatio=1;doNotMoveCursor=1:",
+        data.len(),
     );
-    STANDARD.encode_string(png, &mut seq);
+    STANDARD.encode_string(data, &mut seq);
     seq.push_str(ITERM2_SUFFIX);
     seq
 }
@@ -438,7 +478,7 @@ mod tests {
     const EXPECTED_IDLE: &str = "nothing to encode with, so the image must stay idle";
     const EXPECTED_PENDING: &str = "image should be pending after prepare";
     const HEIGHT_KEPT: &str = "a released image keeps its height so the scroll does not jump";
-    const PNG_MAGIC_BASE64: &str = "iVBORw0KGgo";
+    const JPEG_MAGIC_BASE64: &str = "/9j/";
     const MALFORMED_IMAGE: &[u8] = b"not an image";
     const IMAGE_WIDTH: u16 = 4;
     const IMAGE_HEIGHT: u16 = 6;
@@ -510,8 +550,13 @@ mod tests {
         Ok(())
     }
 
-    #[test]
-    fn tmux_iterm2_pre_slices_lossless_png_rows_with_cell_units_and_cursor_framing() -> Result<()> {
+    #[test_case(0, 2, ";width=4;height=2;preserveAspectRatio=1;doNotMoveCursor=1:" ; "unclipped_full_image")]
+    #[test_case(1, 1, ";width=4;height=1;preserveAspectRatio=1;doNotMoveCursor=1:" ; "clipped_sub_image")]
+    fn tmux_iterm2_uses_single_jpeg_with_cell_units_and_aspect_preservation(
+        skip: u16,
+        visible_rows: u16,
+        expected_dims: &str,
+    ) -> Result<()> {
         let mut png = Cursor::new(Vec::new());
         DynamicImage::new_rgb8(64, 64).write_to(&mut png, ImageFormat::Png)?;
         let source = ImageSource::new(
@@ -523,15 +568,17 @@ mod tests {
             panic!("expected TmuxIterm2 protocol");
         };
         assert_eq!(image.size(), Size::new(4, 2));
-        assert_eq!(image.rows.len(), 2);
-        for seq in &image.rows {
-            assert!(seq.starts_with(ITERM2_PREFIX));
-            assert!(seq.contains(";width=4;height=1;preserveAspectRatio=0;doNotMoveCursor=1:"));
-            assert!(seq.contains(PNG_MAGIC_BASE64));
-            assert!(!seq.contains("px"));
-            assert!(!seq.contains("\x1bPtmux;"));
-            assert!(seq.ends_with(ITERM2_SUFFIX));
-        }
+        let seq = if skip == 0 && visible_rows == 2 {
+            image.cache.lock().unwrap().get(&(0, 2)).unwrap().clone()
+        } else {
+            image.encode_slice(skip, visible_rows).unwrap()
+        };
+        assert!(seq.starts_with(ITERM2_PREFIX));
+        assert!(seq.contains(expected_dims));
+        assert!(seq.contains(JPEG_MAGIC_BASE64));
+        assert!(!seq.contains("px"));
+        assert!(!seq.contains("\x1bPtmux;"));
+        assert!(seq.ends_with(ITERM2_SUFFIX));
         Ok(())
     }
 }

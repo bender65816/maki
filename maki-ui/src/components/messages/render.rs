@@ -290,7 +290,28 @@ mod tests {
                     // the cursor to the far corner of the area it drew into, so
                     // that tail differs between a 6 row draw and a 2 row one.
                     // Everything before it describes the image.
-                    if is_kitty && x == VIEWPORT.x {
+                    if matches!(picker, ImagePicker::TmuxControl(_)) {
+                        if x == VIEWPORT.x && y == VIEWPORT.y {
+                            assert!(
+                                after[(x, y)]
+                                    .symbol()
+                                    .contains(";width=4;height=2;preserveAspectRatio=1;"),
+                                "{WRONG_ROW}"
+                            );
+                            assert!(
+                                full[(VIEWPORT.x, VIEWPORT.y)]
+                                    .symbol()
+                                    .contains(";width=4;height=6;preserveAspectRatio=1;"),
+                                "{WRONG_ROW}"
+                            );
+                        } else {
+                            assert_eq!(
+                                after[(x, y)].diff_option,
+                                CellDiffOption::Skip,
+                                "{WRONG_ROW}"
+                            );
+                        }
+                    } else if is_kitty && x == VIEWPORT.x {
                         assert_eq!(
                             after[(x, y)].symbol().split(KITTY_RESTORE_CURSOR).next(),
                             full[(x, y + TOP_SKIP)]
