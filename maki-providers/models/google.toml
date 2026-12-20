@@ -2,11 +2,123 @@
 slug = "google"
 
 [[model]]
-prefixes = ["gemini-2.5-pro"]
+prefixes = ["gemini-4-carbon", "gemini-4-argon"]
 tier = "strong"
 family = "gemini"
 vision = true
 default = true
+max_output_tokens = 1048576
+context_window = 1048576
+pricing = { input = 4.0, output = 20.0, cache_write = 0.0, cache_read = 0.2 }
+
+[[model]]
+prefixes = ["gemini-4-neon"]
+tier = "medium"
+family = "gemini"
+vision = true
+default = true
+max_output_tokens = 1048576
+context_window = 1048576
+pricing = { input = 3.0, output = 15.0, cache_write = 0.0, cache_read = 0.15 }
+
+[[model]]
+prefixes = ["gemini-helium", "gemini-4-hydrogen"]
+tier = "weak"
+family = "gemini"
+vision = true
+default = true
+max_output_tokens = 1048576
+context_window = 1048576
+pricing = { input = 1.5, output = 7.5, cache_write = 0.0, cache_read = 0.075 }
+
+[[model]]
+prefixes = ["gemini-3.1-pro-preview"]
+tier = "strong"
+family = "gemini"
+vision = true
+default = false
+max_output_tokens = 65536
+context_window = 1048576
+pricing = { input = 2.0, output = 12.0, cache_write = 0.0, cache_read = 0.2 }
+
+[[model]]
+# Introductory rates until 2027-01-01, then 1.50 / 7.50 / 0.0 / 0.15.
+prefixes = ["gemini-3.8-flash"]
+tier = "medium"
+family = "gemini"
+vision = true
+default = false
+max_output_tokens = 65536
+context_window = 1048576
+pricing = { input = 0.75, output = 3.75, cache_write = 0.0, cache_read = 0.075 }
+
+[[model]]
+prefixes = ["gemini-3.7-flash"]
+tier = "medium"
+family = "gemini"
+vision = true
+default = false
+max_output_tokens = 65536
+context_window = 1048576
+pricing = { input = 0.75, output = 3.75, cache_write = 0.0, cache_read = 0.075 }
+
+[[model]]
+# Introductory rates until 2027-01-01, then 1.50 / 7.50 / 0.0 / 0.15.
+prefixes = ["gemini-3.6-flash"]
+tier = "medium"
+family = "gemini"
+vision = true
+default = false
+max_output_tokens = 65536
+context_window = 1048576
+pricing = { input = 0.75, output = 3.75, cache_write = 0.0, cache_read = 0.075 }
+
+[[model]]
+prefixes = ["gemini-3.5-flash"]
+tier = "medium"
+family = "gemini"
+vision = true
+default = false
+max_output_tokens = 65536
+context_window = 1048576
+pricing = { input = 1.5, output = 9.0, cache_write = 0.0, cache_read = 0.15 }
+
+[[model]]
+prefixes = ["gemini-3-flash-preview"]
+tier = "medium"
+family = "gemini"
+vision = true
+default = false
+max_output_tokens = 65536
+context_window = 1048576
+pricing = { input = 0.5, output = 3.0, cache_write = 0.0, cache_read = 0.05 }
+
+[[model]]
+prefixes = ["gemini-3.5-flash-lite"]
+tier = "weak"
+family = "gemini"
+vision = true
+default = false
+max_output_tokens = 65536
+context_window = 1048576
+pricing = { input = 0.3, output = 2.5, cache_write = 0.0, cache_read = 0.03 }
+
+[[model]]
+prefixes = ["gemini-3.1-flash-lite"]
+tier = "weak"
+family = "gemini"
+vision = true
+default = false
+max_output_tokens = 65536
+context_window = 1048576
+pricing = { input = 0.25, output = 1.5, cache_write = 0.0, cache_read = 0.025 }
+
+[[model]]
+prefixes = ["gemini-2.5-pro"]
+tier = "strong"
+family = "gemini"
+vision = true
+default = false
 max_output_tokens = 65536
 context_window = 1048576
 pricing = { input = 1.25, output = 5.0, cache_write = 0.0, cache_read = 0.31 }
@@ -16,17 +128,27 @@ prefixes = ["gemini-2.5-flash"]
 tier = "medium"
 family = "gemini"
 vision = true
-default = true
+default = false
 max_output_tokens = 65536
 context_window = 1048576
 pricing = { input = 0.15, output = 0.6, cache_write = 0.0, cache_read = 0.04 }
+
+[[model]]
+prefixes = ["gemini-2.5-flash-lite"]
+tier = "weak"
+family = "gemini"
+vision = true
+default = false
+max_output_tokens = 65536
+context_window = 1048576
+pricing = { input = 0.1, output = 0.4, cache_write = 0.0, cache_read = 0.01 }
 
 [[model]]
 prefixes = ["gemini-2.0-flash-lite"]
 tier = "weak"
 family = "gemini"
 vision = true
-default = true
+default = false
 max_output_tokens = 65536
 context_window = 1048576
 pricing = { input = 0.075, output = 0.3, cache_write = 0.0, cache_read = 0.01 }

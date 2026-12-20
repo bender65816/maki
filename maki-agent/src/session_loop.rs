@@ -221,7 +221,7 @@ mod tests {
                     Reply::Text(text) => Ok(StreamResponse {
                         message: Message {
                             role: Role::Assistant,
-                            content: vec![ContentBlock::Text { text: text.into() }],
+                            content: vec![ContentBlock::text(text)],
                             ..Default::default()
                         },
                         stop_reason: Some(StopReason::EndTurn),
@@ -340,7 +340,7 @@ mod tests {
             .iter()
             .flat_map(|m| &m.content)
             .filter_map(|block| match block {
-                ContentBlock::Text { text } => Some(text.as_str()),
+                ContentBlock::Text { text, .. } => Some(text.as_str()),
                 _ => None,
             })
             .collect()

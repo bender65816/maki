@@ -269,7 +269,7 @@ mod tests {
                     message: Message::default(),
                     usage: TokenUsage::default(),
                     stop_reason: Some(StopReason::EndTurn),
-                    input_transformations: Vec::new(),
+                    ..Default::default()
                 })
             })
         }
@@ -427,7 +427,7 @@ mod tests {
         msg.content
             .iter()
             .filter_map(|b| match b {
-                ContentBlock::Text { text } => Some(text.as_str()),
+                ContentBlock::Text { text, .. } => Some(text.as_str()),
                 _ => None,
             })
             .collect()

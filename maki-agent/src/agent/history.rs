@@ -434,9 +434,9 @@ impl History {
 
     /// Drops every thinking block and thought signature, the one edit that
     /// leaves later ones valid whatever moved under them. Returns how many
-    /// thinking blocks went. With none, signatures stay too: no provider that
-    /// binds thinking is sent them, so stripping only those would replay the
-    /// same failing request.
+    /// thinking blocks went; when a turn carried thought signatures on text or
+    /// tool calls without a separate thinking block, [`Self::unbind_thinking`]
+    /// clears those signatures next.
     pub(crate) fn strip_thinking(&mut self) -> usize {
         let thinking = self
             .as_slice()
@@ -563,7 +563,10 @@ pub(super) fn strip_thinking(messages: &mut [Message]) {
     for msg in messages {
         msg.content.retain(|block| !block.is_thinking());
         for block in &mut msg.content {
-            if let ContentBlock::ToolUse {
+            if let ContentBlock::Text {
+                thought_signature, ..
+            }
+            | ContentBlock::ToolUse {
                 thought_signature, ..
             } = block
             {
@@ -573,10 +576,13 @@ pub(super) fn strip_thinking(messages: &mut [Message]) {
     }
 }
 
-fn is_bound(block: &ContentBlock) -> bool {
+pub(super) fn is_bound(block: &ContentBlock) -> bool {
     matches!(
         block,
-        ContentBlock::Thinking {
+        ContentBlock::Text {
+            thought_signature: Some(_),
+            ..
+        } | ContentBlock::Thinking {
             signature: Some(_),
             ..
         } | ContentBlock::RedactedThinking { .. }
@@ -594,10 +600,13 @@ pub fn unbind_thinking(messages: &mut [Message]) {
             .retain(|block| !matches!(block, ContentBlock::RedactedThinking { .. }));
         for block in &mut msg.content {
             match block {
-                ContentBlock::Thinking { signature, .. } => *signature = None,
-                ContentBlock::ToolUse {
+                ContentBlock::Text {
+                    thought_signature, ..
+                }
+                | ContentBlock::ToolUse {
                     thought_signature, ..
                 } => *thought_signature = None,
+                ContentBlock::Thinking { signature, .. } => *signature = None,
                 _ => {}
             }
         }
@@ -620,7 +629,7 @@ fn is_system_padding(m: &Message) -> bool {
 fn is_empty_marker(m: &Message) -> bool {
     matches!(m.role, Role::Assistant)
         && m.display_text.is_none()
-        && matches!(&m.content[..], [ContentBlock::Text { text }] if text == EMPTY_RESPONSE_MARKER)
+        && matches!(&m.content[..], [ContentBlock::Text { text, .. }] if text == EMPTY_RESPONSE_MARKER)
 }
 
 /// Restored sessions can have orphaned tool_results or unclosed tool_uses
@@ -769,7 +778,7 @@ mod tests {
     #[test_case(
         vec![
             Message::user("hello".into()),
-            Message { role: Role::Assistant, content: vec![ContentBlock::Text { text: "hi".into() }], ..Default::default() },
+            Message { role: Role::Assistant, content: vec![ContentBlock::text("hi")], ..Default::default() },
         ],
         0,
         3,
@@ -865,7 +874,7 @@ mod tests {
         )));
         assert!(matches!(
             &snap.messages[3].content[0],
-            ContentBlock::Text { text } if text == marker
+            ContentBlock::Text { text, .. } if text == marker
         ));
     }
 
@@ -907,7 +916,7 @@ mod tests {
     fn text_msg(role: Role, text: &str) -> Message {
         Message {
             role,
-            content: vec![ContentBlock::Text { text: text.into() }],
+            content: vec![ContentBlock::text(text)],
             ..Default::default()
         }
     }
@@ -997,16 +1006,14 @@ mod tests {
     #[test]
     fn remove_orphaned_tool_results_reports_content_change() {
         let mut result = make_tool_result_msg(&["orphan"]);
-        result.content.push(ContentBlock::Text {
-            text: "keep me".into(),
-        });
+        result.content.push(ContentBlock::text("keep me"));
         let mut messages = vec![result];
 
         assert!(remove_orphaned_tool_results(&mut messages));
         assert_eq!(messages.len(), 1);
         assert!(matches!(
             &messages[0].content[..],
-            [ContentBlock::Text { text }] if text == "keep me"
+            [ContentBlock::Text { text, .. }] if text == "keep me"
         ));
         assert!(!remove_orphaned_tool_results(&mut messages));
     }

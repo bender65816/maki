@@ -105,7 +105,7 @@ pub(crate) fn convert_input(messages: &[Message], replay_reasoning: bool) -> Val
             Role::User => {
                 for block in &msg.content {
                     match block {
-                        ContentBlock::Text { text } => {
+                        ContentBlock::Text { text, .. } => {
                             input.push(json!({
                                 "type": "message",
                                 "role": "user",
@@ -153,7 +153,7 @@ pub(crate) fn convert_input(messages: &[Message], replay_reasoning: bool) -> Val
                             reasoning.push_str(thinking);
                             reasoning_id = reasoning_id.or_else(|| id.clone());
                         }
-                        ContentBlock::Text { text } => text_parts.push(text.as_str()),
+                        ContentBlock::Text { text, .. } => text_parts.push(text.as_str()),
                         ContentBlock::ToolUse {
                             id, name, input, ..
                         } => {
@@ -751,7 +751,7 @@ data: {\"response\":{\"status\":\"completed\",\"usage\":{\"input_tokens\":100,\"
         assert_eq!(resp.usage.cache_read, 40);
         assert_eq!(resp.stop_reason, Some(StopReason::EndTurn));
         assert!(
-            matches!(&resp.message.content[0], ContentBlock::Text { text } if text == "Hello world")
+            matches!(&resp.message.content[0], ContentBlock::Text { text, .. } if text == "Hello world")
         );
 
         let deltas: Vec<_> = events
@@ -856,7 +856,7 @@ data: {\"response\":{\"status\":\"incomplete\",\"usage\":{\"input_tokens\":10,\"
         let resp = resp.unwrap();
         assert_eq!(resp.stop_reason, Some(StopReason::MaxTokens));
         assert!(
-            matches!(&resp.message.content[0], ContentBlock::Text { text } if text == "partial")
+            matches!(&resp.message.content[0], ContentBlock::Text { text, .. } if text == "partial")
         );
     }
 
@@ -867,9 +867,7 @@ data: {\"response\":{\"status\":\"incomplete\",\"usage\":{\"input_tokens\":10,\"
             Message {
                 role: Role::Assistant,
                 content: vec![
-                    ContentBlock::Text {
-                        text: "thinking...".to_string(),
-                    },
+                    ContentBlock::text("thinking..."),
                     ContentBlock::tool_use("tc_1", "bash", json!({"command": "ls"})),
                 ],
                 ..Default::default()
@@ -914,9 +912,7 @@ data: {\"response\":{\"status\":\"incomplete\",\"usage\":{\"input_tokens\":10,\"
                     reasoning_id,
                     progress_update: false,
                 },
-                ContentBlock::Text {
-                    text: "answer".to_string(),
-                },
+                ContentBlock::text("answer"),
             ],
             ..Default::default()
         };
@@ -993,7 +989,7 @@ data: {\"response\":{\"status\":\"completed\",\"usage\":{\"input_tokens\":100,\"
             matches!(&resp.message.content[0], ContentBlock::Thinking { thinking, reasoning_id, .. } if thinking == "Let me think about this" && reasoning_id.as_deref() == Some("rs_1"))
         );
         assert!(
-            matches!(&resp.message.content[1], ContentBlock::Text { text } if text == "Hello world")
+            matches!(&resp.message.content[1], ContentBlock::Text { text, .. } if text == "Hello world")
         );
 
         let thinking_deltas: Vec<_> = events

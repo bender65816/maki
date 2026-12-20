@@ -788,7 +788,7 @@ impl McpHandle {
             .map(|PromptMessage { role, text }| match role {
                 PromptRole::Assistant => Message {
                     role: Role::Assistant,
-                    content: vec![ContentBlock::Text { text }],
+                    content: vec![ContentBlock::text(text)],
                     ..Default::default()
                 },
                 PromptRole::User => Message::user(text),

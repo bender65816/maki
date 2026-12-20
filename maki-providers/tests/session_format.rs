@@ -81,7 +81,9 @@ fn fixture_loads() {
             .and_then(|facts| facts.date.as_deref()),
         Some(UPDATE_DATE)
     );
-    assert!(matches!(&messages[1].content[..], [ContentBlock::Text { text }] if text == PROMPT));
+    assert!(
+        matches!(&messages[1].content[..], [ContentBlock::Text { text, .. }] if text == PROMPT)
+    );
     assert!(matches!(
         &messages[2].content[..],
         [ContentBlock::Unknown(raw), ContentBlock::Text { .. }] if *raw == unknown_block()

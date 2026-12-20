@@ -3624,9 +3624,7 @@ mod tests {
             Message::user("rename foo to bar".into()),
             Message {
                 role: Role::Assistant,
-                content: vec![MsgBlock::Text {
-                    text: "done".into(),
-                }],
+                content: vec![MsgBlock::text("done")],
                 display_text: None,
                 ..Default::default()
             },

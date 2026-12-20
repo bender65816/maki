@@ -596,9 +596,7 @@ mod tests {
 
     static SAMPLE_MESSAGE: LazyLock<Message> = LazyLock::new(|| Message {
         role: Role::Assistant,
-        content: vec![ContentBlock::Text {
-            text: SAMPLE_TEXT.into(),
-        }],
+        content: vec![ContentBlock::text(SAMPLE_TEXT)],
         ..Default::default()
     });
 

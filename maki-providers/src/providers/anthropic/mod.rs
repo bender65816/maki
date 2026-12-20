@@ -1090,7 +1090,7 @@ data: {\"type\":\"message_stop\"}\n\n";
             }
         );
         assert!(
-            matches!(&resp.message.content[0], ContentBlock::Text { text } if text == "Hello world")
+            matches!(&resp.message.content[0], ContentBlock::Text { text, .. } if text == "Hello world")
         );
         assert_eq!(resp.stop_reason, Some(StopReason::EndTurn));
 
@@ -1284,7 +1284,9 @@ data:{\"type\":\"message_stop\"}\n\n";
             .await
             .unwrap();
 
-        assert!(matches!(&resp.message.content[0], ContentBlock::Text { text } if text == "OK"));
+        assert!(
+            matches!(&resp.message.content[0], ContentBlock::Text { text, .. } if text == "OK")
+        );
         assert_eq!(resp.stop_reason, Some(StopReason::EndTurn));
         assert_eq!(resp.usage.input, 7);
         assert_eq!(resp.usage.output, 1);
@@ -1335,7 +1337,7 @@ data: {\"type\":\"message_delta\",\"usage\":{\"output_tokens\":5}}\n\n";
     }
 
     fn text_block(text: &str) -> ContentBlock {
-        ContentBlock::Text { text: text.into() }
+        ContentBlock::text(text)
     }
 
     fn thinking_block(thinking: &str) -> ContentBlock {
@@ -1993,7 +1995,9 @@ data: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"},\"usa
             matches!(&resp.message.content[0], ContentBlock::Thinking { thinking, signature, .. }
                 if thinking == "Let me think" && *signature == Some("sig123".to_string()))
         );
-        assert!(matches!(&resp.message.content[1], ContentBlock::Text { text } if text == "Hello"));
+        assert!(
+            matches!(&resp.message.content[1], ContentBlock::Text { text, .. } if text == "Hello")
+        );
 
         let thinking_deltas: Vec<_> = iter::from_fn(|| rx.try_recv().ok())
             .filter_map(|e| match e {
@@ -2099,7 +2103,9 @@ data: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"},\"usa
         assert!(
             matches!(&resp.message.content[0], ContentBlock::RedactedThinking { data } if data == "opaque_data")
         );
-        assert!(matches!(&resp.message.content[1], ContentBlock::Text { text } if text == "Hi"));
+        assert!(
+            matches!(&resp.message.content[1], ContentBlock::Text { text, .. } if text == "Hi")
+        );
     }
 
     #[test]

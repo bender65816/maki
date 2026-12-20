@@ -820,7 +820,7 @@ pub fn history_to_display(
             Role::Assistant => {
                 for block in &msg.content {
                     match block {
-                        ContentBlock::Text { text } if !text.is_empty() => {
+                        ContentBlock::Text { text, .. } if !text.is_empty() => {
                             display.push(DisplayMessage::new(DisplayRole::Assistant, text.clone()));
                         }
                         ContentBlock::Image { source } => {
@@ -1124,7 +1124,7 @@ mod tests {
             message: Message {
                 role: Role::Assistant,
                 content: vec![
-                    ContentBlock::Text { text: text.into() },
+                    ContentBlock::text(text),
                     ContentBlock::Image { source: image() },
                 ],
                 ..Default::default()
@@ -1270,9 +1270,7 @@ mod tests {
     fn history_skips_empty_text() {
         let msgs = vec![Message {
             role: Role::User,
-            content: vec![ContentBlock::Text {
-                text: String::new(),
-            }],
+            content: vec![ContentBlock::text(String::new())],
             ..Default::default()
         }];
         assert!(
@@ -1393,9 +1391,7 @@ mod tests {
             Message {
                 role: Role::Assistant,
                 content: vec![
-                    ContentBlock::Text {
-                        text: "Sure, let me help.".into(),
-                    },
+                    ContentBlock::text("Sure, let me help."),
                     ContentBlock::tool_use("t1", "bash", serde_json::json!({"command": "echo hi"})),
                 ],
                 ..Default::default()
@@ -1407,9 +1403,7 @@ mod tests {
             },
             Message {
                 role: Role::Assistant,
-                content: vec![ContentBlock::Text {
-                    text: "Done!".into(),
-                }],
+                content: vec![ContentBlock::text("Done!")],
                 ..Default::default()
             },
         ];
@@ -1534,9 +1528,7 @@ mod tests {
                     reasoning_id: None,
                     progress_update,
                 },
-                ContentBlock::Text {
-                    text: "answer".into(),
-                },
+                ContentBlock::text("answer"),
                 ContentBlock::RedactedThinking { data: "x".into() },
             ],
             ..Default::default()

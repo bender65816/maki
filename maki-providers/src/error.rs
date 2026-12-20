@@ -31,6 +31,15 @@ const CONNECT_FAILED_MESSAGE: &str =
     "could not connect, check the server is running and the base URL is correct";
 const NETWORK_ERROR_MESSAGE: &str = "connection error, check your network";
 const THINKING_UNBOUND: &str = "bound to a different conversation";
+const GOOGLE_THOUGHT_SIGNATURE_MARKERS: [&str; 3] =
+    ["thought_signature", "thoughtSignature", "thought signature"];
+const GOOGLE_API_KEY_INVALID: &str = "API_KEY_INVALID";
+const GOOGLE_API_KEY_NOT_VALID: &str = "API key not valid";
+const GOOGLE_RETRY_DELAY_KEY: &str = "retryDelay";
+const BAD_REQUEST_STATUS: u16 = 400;
+const UNAUTHORIZED_STATUS: u16 = 401;
+const FORBIDDEN_STATUS: u16 = 403;
+const TOO_MANY_REQUESTS_STATUS: u16 = 429;
 const UNREADABLE_BODY_MESSAGE: &str = "unable to read error body";
 const RETRY_AFTER_HEADER: &str = "retry-after";
 /// Sent by Anthropic, OpenAI and the gateways that copy them. `false` means
@@ -105,15 +114,27 @@ fn sum_over_limit(text: &str) -> Option<Overflow> {
     })
 }
 
-fn budget_overflow(m: &str) -> Option<Overflow> {
-    sum_over_limit(m).or_else(|| {
-        // A zero-token completion half means the prompt alone is the problem,
-        // and no budget is small enough to fix that.
-        (number_before(m, COMPLETION_HALF)? > 0).then(|| Overflow::Budget {
-            prompt: number_before(m, MESSAGES_HALF),
-            limit: number_after(m, OPENAI_LIMIT),
-        })
+fn gemini_unified_budget_overflow(m: &str) -> Option<Overflow> {
+    let mentions_output = m.contains("max_output_tokens") || m.contains("maxoutputtokens");
+    let mentions_input = m.contains("input") || m.contains("prompt");
+    let mentions_overflow = m.contains("exceed") || m.contains("limit") || m.contains("maximum");
+    (mentions_output && mentions_input && mentions_overflow).then_some(Overflow::Budget {
+        prompt: None,
+        limit: None,
     })
+}
+
+fn budget_overflow(m: &str) -> Option<Overflow> {
+    sum_over_limit(m)
+        .or_else(|| {
+            // A zero-token completion half means the prompt alone is the problem,
+            // and no budget is small enough to fix that.
+            (number_before(m, COMPLETION_HALF)? > 0).then(|| Overflow::Budget {
+                prompt: number_before(m, MESSAGES_HALF),
+                limit: number_after(m, OPENAI_LIMIT),
+            })
+        })
+        .or_else(|| gemini_unified_budget_overflow(m))
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -343,7 +364,18 @@ impl AgentError {
     /// Anthropic, Bedrock and gateways in front of either all word it so:
     /// <https://platform.claude.com/docs/en/build-with-claude/preserved-thinking>
     pub fn is_thinking_unbound(&self) -> bool {
-        matches!(self, Self::Api { status: 400, message, .. } if message.contains(THINKING_UNBOUND))
+        let Self::Api {
+            status: BAD_REQUEST_STATUS,
+            message,
+            ..
+        } = self
+        else {
+            return false;
+        };
+        message.contains(THINKING_UNBOUND)
+            || GOOGLE_THOUGHT_SIGNATURE_MARKERS
+                .iter()
+                .any(|marker| message.contains(marker))
     }
 
     /// The endpoint does not take `thinking.display: "updates"`, like a
@@ -362,10 +394,29 @@ impl AgentError {
         matches!(self, Self::Api { status, .. } if BODY_REFUSED_STATUSES.contains(status))
             && !self.is_context_overflow()
             && !self.is_thinking_unbound()
+            && !self.is_auth_error()
+    }
+
+    fn is_google_invalid_key(&self) -> bool {
+        matches!(
+            self,
+            Self::Api {
+                status: BAD_REQUEST_STATUS,
+                message,
+                ..
+            } if message.contains(GOOGLE_API_KEY_INVALID) || message.contains(GOOGLE_API_KEY_NOT_VALID)
+        )
     }
 
     pub fn is_auth_error(&self) -> bool {
-        matches!(self, Self::Api { status: 401, .. }) && self.non_login_error().is_none()
+        (matches!(
+            self,
+            Self::Api {
+                status: UNAUTHORIZED_STATUS,
+                ..
+            }
+        ) || self.is_google_invalid_key())
+            && self.non_login_error().is_none()
     }
 
     /// OpenCode serves billing and plan failures on the statuses we otherwise
@@ -424,8 +475,15 @@ impl AgentError {
     pub fn should_rotate_key(&self) -> bool {
         // A plan quota is per-account, so the other keys are just as spent and
         // walking the pool only burns them in turn.
-        !self.is_quota_exhausted()
-            && matches!(self, Self::Api { status, .. } if *status == 429 || *status == 401 || *status == 403)
+        self.is_auth_error()
+            || (!self.is_quota_exhausted()
+                && matches!(
+                    self,
+                    Self::Api {
+                        status: TOO_MANY_REQUESTS_STATUS | UNAUTHORIZED_STATUS | FORBIDDEN_STATUS,
+                        ..
+                    }
+                ))
     }
 
     pub fn user_message(&self) -> String {
@@ -495,10 +553,17 @@ impl AgentError {
         header: impl Fn(&str) -> Option<&'a str>,
         body: String,
     ) -> Self {
+        let retry_after = header(RETRY_AFTER_HEADER)
+            .and_then(parse_retry_after)
+            .or_else(|| {
+                (status == TOO_MANY_REQUESTS_STATUS)
+                    .then(|| parse_body_retry_delay(&body))
+                    .flatten()
+            });
         Self::Api {
             status,
             message: body,
-            retry_after: header(RETRY_AFTER_HEADER).and_then(parse_retry_after),
+            retry_after,
             retry_refused: header(SHOULD_RETRY_HEADER)
                 .is_some_and(|v| v.trim().eq_ignore_ascii_case(SHOULD_RETRY_NO)),
         }
@@ -581,6 +646,31 @@ fn parse_retry_after(value: &str) -> Option<Duration> {
         Ok(secs) if secs > 0 => Some(Duration::from_secs(secs)),
         _ => None,
     }
+}
+
+/// Google's REST 429 omits `Retry-After` and embeds `google.rpc.RetryInfo`
+/// (`"retryDelay": "45s"` or `"12.5s"`) inside `error.details`.
+fn parse_body_retry_delay(body: &str) -> Option<Duration> {
+    if !body.contains(GOOGLE_RETRY_DELAY_KEY) {
+        return None;
+    }
+    let parsed: Value = serde_json::from_str(body).ok()?;
+    let details = parsed.pointer("/error/details")?.as_array()?;
+    for item in details {
+        let Some(raw) = item.get(GOOGLE_RETRY_DELAY_KEY).and_then(Value::as_str) else {
+            continue;
+        };
+        let Some(num) = raw.trim().strip_suffix('s') else {
+            continue;
+        };
+        if let Ok(secs) = num.parse::<f64>()
+            && secs.is_finite()
+            && secs > 0.0
+        {
+            return Duration::try_from_secs_f64(secs.ceil()).ok();
+        }
+    }
+    None
 }
 
 #[cfg(test)]
@@ -1109,6 +1199,9 @@ mod tests {
             OVERFLOW_ALIAS,
             ANTHROPIC_BUDGET,
             THINKING_UNBOUND_MESSAGE,
+            GOOGLE_INVALID_KEY_CORPUS,
+            GOOGLE_THOUGHT_SIG_CORPUS,
+            GOOGLE_UNIFIED_BUDGET_CORPUS,
             quota.as_str(),
             model.as_str(),
         ];
@@ -1225,5 +1318,52 @@ mod tests {
             shared_projections,
             "the corpus needs errors that differ below the projection"
         );
+    }
+
+    const GOOGLE_INVALID_KEY_CORPUS: &str =
+        "API key not valid. Please pass a valid API key. (API_KEY_INVALID)";
+    const GOOGLE_INVALID_KEY_JSON: &str = r#"{"error":{"code":400,"message":"API key not valid.","details":[{"reason":"API_KEY_INVALID"}]}}"#;
+    const GOOGLE_THOUGHT_SIG_CORPUS: &str =
+        "INVALID_ARGUMENT: Function call is missing a thought_signature.";
+    const GOOGLE_UNIFIED_BUDGET_CORPUS: &str = "The input token count (995000) plus max_output_tokens (65536) exceeds the maximum limit (1048576).";
+
+    #[test_case("45s", Some(Duration::from_secs(45)) ; "whole_seconds")]
+    #[test_case("12.5s", Some(Duration::from_secs(13)) ; "fractional_seconds_round_up")]
+    #[test_case("0s", None ; "zero_ignored")]
+    fn google_429_retry_info_sets_retry_after(delay: &str, expected: Option<Duration>) {
+        let body = json!({
+            "error": {
+                "code": TOO_MANY_REQUESTS_STATUS,
+                "status": "RESOURCE_EXHAUSTED",
+                "details": [{
+                    "@type": "type.googleapis.com/google.rpc.RetryInfo",
+                    "retryDelay": delay,
+                }]
+            }
+        })
+        .to_string();
+        let err = AgentError::from_parts(TOO_MANY_REQUESTS_STATUS, |_| None, body);
+        assert_eq!(err.retry_after(), expected);
+    }
+
+    #[test]
+    fn google_400_invalid_key_is_auth_and_rotates_without_refusing_body() {
+        let err = AgentError::api(BAD_REQUEST_STATUS, GOOGLE_INVALID_KEY_JSON);
+        assert!(err.is_auth_error());
+        assert!(err.should_rotate_key());
+        assert!(!err.is_body_refused());
+    }
+
+    #[test]
+    fn google_400_thought_signature_is_thinking_unbound() {
+        let err = AgentError::api(BAD_REQUEST_STATUS, GOOGLE_THOUGHT_SIG_CORPUS);
+        assert!(err.is_thinking_unbound());
+        assert!(!err.is_body_refused());
+    }
+
+    #[test]
+    fn gemini_unified_budget_overflow_shrinks_output_before_compacting() {
+        let err = AgentError::api(BAD_REQUEST_STATUS, GOOGLE_UNIFIED_BUDGET_CORPUS);
+        assert!(matches!(err.overflow(), Some(Overflow::Budget { .. })));
     }
 }

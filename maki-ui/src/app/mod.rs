@@ -523,7 +523,7 @@ pub(crate) fn turn_response(message: &Message) -> Option<String> {
     }
 
     notification_preview(message.content.iter().filter_map(|block| match block {
-        ContentBlock::Text { text } => Some(text.as_str()),
+        ContentBlock::Text { text, .. } => Some(text.as_str()),
         _ => None,
     }))
 }

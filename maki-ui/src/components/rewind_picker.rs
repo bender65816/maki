@@ -243,9 +243,7 @@ mod tests {
     fn assistant_msg() -> Message {
         Message {
             role: Role::Assistant,
-            content: vec![ContentBlock::Text {
-                text: "response".into(),
-            }],
+            content: vec![ContentBlock::text("response")],
             ..Default::default()
         }
     }

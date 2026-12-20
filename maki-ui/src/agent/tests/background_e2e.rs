@@ -228,10 +228,7 @@ fn response(content: Vec<ContentBlock>, stop_reason: StopReason) -> StreamRespon
 }
 
 fn answer(text: &str) -> StreamResponse {
-    response(
-        vec![ContentBlock::Text { text: text.into() }],
-        StopReason::EndTurn,
-    )
+    response(vec![ContentBlock::text(text)], StopReason::EndTurn)
 }
 
 fn call(id: &str, tool: &str, input: Value) -> StreamResponse {

@@ -37,7 +37,9 @@ pub(crate) const LONG_CONTEXT_BETA: &str = "context-1m-2025-08-07";
 pub(crate) const LONG_CONTEXT_WINDOW: u32 = 1_000_000;
 
 pub(crate) const DISPLACED_ERROR_PREFIX: &str = "Tool call failed: ";
+const TEXT_TYPE: &str = "text";
 const THINKING_TYPE: &str = "thinking";
+const TOOL_USE_TYPE: &str = "tool_use";
 
 pub(crate) fn strip_long_context(model_id: &str) -> &str {
     model_id
@@ -54,9 +56,8 @@ pub(crate) fn long_context_window(model_id: &str) -> Option<u32> {
 
 pub(super) const MESSAGE_CACHE_BREAKPOINTS: usize = 2;
 
-static EMPTY_CONTENT: LazyLock<ContentBlock> = LazyLock::new(|| ContentBlock::Text {
-    text: EMPTY_RESPONSE_MARKER.into(),
-});
+static EMPTY_CONTENT: LazyLock<ContentBlock> =
+    LazyLock::new(|| ContentBlock::text(EMPTY_RESPONSE_MARKER));
 
 #[derive(Serialize)]
 pub(crate) struct CacheControl {
@@ -197,17 +198,28 @@ pub(crate) struct WireContentBlock<'a> {
     pub cache_control: Option<CacheControl>,
 }
 
-/// Two blocks hold fields the API does not know. A tool result that loaded
-/// tools turns its loads into `tool_reference` parts, and thinking goes out
-/// without its `progress_update` flag.
+/// Blocks carrying fields the Anthropic API does not know are projected down
+/// to their wire shape (`loaded_tools` becomes `tool_reference` parts,
+/// thinking drops `progress_update` and `reasoning_id`, and `text`/`tool_use`
+/// drop Google's `thought_signature`).
 #[derive(Serialize)]
 #[serde(untagged)]
 pub(crate) enum WireBlock<'a> {
     Verbatim(&'a ContentBlock),
+    Text {
+        r#type: &'static str,
+        text: &'a str,
+    },
     Thinking {
         r#type: &'static str,
         thinking: &'a str,
         signature: Option<&'a str>,
+    },
+    ToolUse {
+        r#type: &'static str,
+        id: &'a str,
+        name: &'a str,
+        input: &'a Value,
     },
     Rebuilt(Value),
 }
@@ -217,7 +229,7 @@ impl WireBlock<'_> {
         match self {
             Self::Verbatim(block) => block.is_thinking(),
             Self::Thinking { .. } => true,
-            Self::Rebuilt(_) => false,
+            Self::Text { .. } | Self::ToolUse { .. } | Self::Rebuilt(_) => false,
         }
     }
 }
@@ -248,18 +260,51 @@ fn wire_block<'a>(
     block: &'a ContentBlock,
     unreferenced: &mut HashSet<&str>,
 ) -> (WireBlock<'a>, Option<Value>) {
-    if let ContentBlock::Thinking {
-        thinking,
-        signature,
-        ..
-    } = block
-    {
-        let wire = WireBlock::Thinking {
-            r#type: THINKING_TYPE,
+    match block {
+        ContentBlock::Text {
+            text,
+            thought_signature: Some(_),
+        } => {
+            return (
+                WireBlock::Text {
+                    r#type: TEXT_TYPE,
+                    text,
+                },
+                None,
+            );
+        }
+        ContentBlock::Thinking {
             thinking,
-            signature: signature.as_deref(),
-        };
-        return (wire, None);
+            signature,
+            ..
+        } => {
+            return (
+                WireBlock::Thinking {
+                    r#type: THINKING_TYPE,
+                    thinking,
+                    signature: signature.as_deref(),
+                },
+                None,
+            );
+        }
+        ContentBlock::ToolUse {
+            id,
+            name,
+            input,
+            thought_signature: Some(_),
+            ..
+        } => {
+            return (
+                WireBlock::ToolUse {
+                    r#type: TOOL_USE_TYPE,
+                    id,
+                    name,
+                    input,
+                },
+                None,
+            );
+        }
+        _ => {}
     }
     let ContentBlock::ToolResult {
         tool_use_id,
@@ -315,7 +360,7 @@ pub(crate) struct WireMessage<'a> {
 /// does not know is never sent.
 fn is_replayable(block: &ContentBlock) -> bool {
     match block {
-        ContentBlock::Text { text } => !text.trim().is_empty(),
+        ContentBlock::Text { text, .. } => !text.trim().is_empty(),
         ContentBlock::Thinking { signature, .. } => signature.is_some(),
         ContentBlock::Unknown(_) => false,
         _ => true,
@@ -483,9 +528,7 @@ impl EventParser {
                     self.current_block_idx = ev.index;
                     match ev.content_block {
                         SseContentBlock::Text => {
-                            self.content_blocks.push(ContentBlock::Text {
-                                text: String::new(),
-                            });
+                            self.content_blocks.push(ContentBlock::text(String::new()));
                         }
                         SseContentBlock::Thinking => {
                             self.content_blocks.push(ContentBlock::Thinking {
@@ -519,7 +562,7 @@ impl EventParser {
                     match ev.delta {
                         Delta::Text { text } => {
                             if !text.is_empty() {
-                                if let Some(ContentBlock::Text { text: t }) = block {
+                                if let Some(ContentBlock::Text { text: t, .. }) = block {
                                     t.push_str(&text);
                                 }
                                 event_tx.send(ProviderEvent::TextDelta { text })?;
@@ -634,6 +677,7 @@ impl EventParser {
                 ..Default::default()
             },
             usage: self.usage,
+            context_input_tokens: None,
             stop_reason: self.stop_reason,
             input_transformations: self.input_transformations,
         }
@@ -654,7 +698,7 @@ mod tests {
     };
     use crate::model::{FactSources, Model, ModelFamily, ModelPricing, ModelTier};
     use crate::providers::wire_fixture::{LOADED_TOOL, SYSTEM, deferred, tool_load_turn, tools};
-    use crate::{Message, ThinkingConfig};
+    use crate::{ContentBlock, Message, Role, ThinkingConfig};
 
     const OBSERVATION_BODY: &str = "Background task find auth finished:\n\nok";
     const OBSERVATION_LINE: &str = "Background agent finished: find auth";
@@ -810,5 +854,36 @@ mod tests {
         insta::with_settings!({sort_maps => true}, {
             insta::assert_json_snapshot!(body);
         });
+    }
+
+    #[test]
+    fn wire_messages_strip_google_thought_signatures_from_text_and_tool_use() {
+        let messages = vec![
+            Message::user("hi".into()),
+            Message {
+                role: Role::Assistant,
+                content: vec![
+                    ContentBlock::Text {
+                        text: "checking".into(),
+                        thought_signature: Some("google-text-sig".into()),
+                    },
+                    ContentBlock::ToolUse {
+                        id: "gcall_1".into(),
+                        name: "read".into(),
+                        input: json!({"path": "a.rs"}),
+                        thought_signature: Some("google-tool-sig".into()),
+                        input_error: None,
+                    },
+                ],
+                ..Default::default()
+            },
+        ];
+        let encoded = encode(&messages, &json!([]));
+        let content = encoded["messages"][1]["content"].as_array().unwrap();
+        assert_eq!(content[0], json!({"type": "text", "text": "checking"}));
+        assert_eq!(
+            content[1],
+            json!({"type": "tool_use", "id": "gcall_1", "name": "read", "input": {"path": "a.rs"}})
+        );
     }
 }

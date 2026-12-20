@@ -133,9 +133,7 @@ fn fixture(name: &str) -> PathBuf {
 fn text(role: Role, body: &str) -> Message {
     Message {
         role,
-        content: vec![ContentBlock::Text {
-            text: body.to_owned(),
-        }],
+        content: vec![ContentBlock::text(body)],
         ..Default::default()
     }
 }
@@ -164,7 +162,7 @@ fn tool_pair(id: &str) -> [Message; 2] {
 
 fn text_of(message: &Message) -> &str {
     match message.content.as_slice() {
-        [ContentBlock::Text { text }] => text,
+        [ContentBlock::Text { text, .. }] => text,
         other => panic!("expected one text block, got {other:?}"),
     }
 }
@@ -185,9 +183,7 @@ fn served_pair() -> Vec<Message> {
                 reasoning_id: None,
                 progress_update: false,
             },
-            ContentBlock::Text {
-                text: SUMMARY.to_owned(),
-            },
+            ContentBlock::text(SUMMARY),
         ],
         ..Default::default()
     };

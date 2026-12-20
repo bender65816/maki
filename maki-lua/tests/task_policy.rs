@@ -1185,10 +1185,7 @@ impl Provider for Scripted {
         Box::pin(async move {
             let (content, stop) = match turn {
                 Turn::Call(call) => (vec![call], StopReason::ToolUse),
-                Turn::Answer(text) => (
-                    vec![ContentBlock::Text { text: text.into() }],
-                    StopReason::EndTurn,
-                ),
+                Turn::Answer(text) => (vec![ContentBlock::text(text)], StopReason::EndTurn),
                 Turn::RateLimit => return Err(AgentError::api(429, FAULT_MSG)),
                 Turn::Resume(prompt) => {
                     assert!(
@@ -1202,12 +1199,7 @@ impl Provider for Scripted {
                         messages.last().and_then(Message::first_text_content),
                         Some(prompt)
                     );
-                    (
-                        vec![ContentBlock::Text {
-                            text: LIVE_ANSWER.into(),
-                        }],
-                        StopReason::EndTurn,
-                    )
+                    (vec![ContentBlock::text(LIVE_ANSWER)], StopReason::EndTurn)
                 }
                 Turn::Fault(why) => {
                     return Err(AgentError::Tool {
@@ -1224,7 +1216,7 @@ impl Provider for Scripted {
                 },
                 usage: TokenUsage::default(),
                 stop_reason: Some(stop),
-                input_transformations: Vec::new(),
+                ..Default::default()
             })
         })
     }

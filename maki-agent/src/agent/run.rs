@@ -23,7 +23,7 @@ use super::display_order::{observation_detail, observation_line};
 use super::frame::{
     FRAME_REBUILT, FrameFit, RunContextBuilder, context_update, fingerprint, fit_frame, new_frame,
 };
-use super::history::{Cutter, History, sanitize_cancelled_history};
+use super::history::{Cutter, History, is_bound, sanitize_cancelled_history};
 use super::hook::{AgentHooks, AgentSlot};
 use super::instructions::{CallInstructions, LoadedInstructions};
 use super::streaming::{OutputBudget, StreamError, StreamRequest, stream_with_retry};
@@ -758,9 +758,7 @@ impl<'h> Agent<'h> {
                     let note = self.cutter().cut_reply_note();
                     self.history.push(Message {
                         role: Role::Assistant,
-                        content: vec![ContentBlock::Text {
-                            text: format!("{streamed}\n\n{note}"),
-                        }],
+                        content: vec![ContentBlock::text(format!("{streamed}\n\n{note}"))],
                         ..Default::default()
                     });
                 }
@@ -1015,7 +1013,18 @@ impl<'h> Agent<'h> {
     /// append-only from here on. With none left to drop, the error is the
     /// honest answer.
     fn recover_unbound_thinking(&mut self, err: AgentError) -> Result<TurnOutcome, AgentError> {
-        let dropped = self.history.strip_thinking();
+        let mut dropped = self.history.strip_thinking();
+        if dropped == 0
+            && self
+                .history
+                .as_slice()
+                .iter()
+                .flat_map(|m| &m.content)
+                .any(is_bound)
+        {
+            self.history.unbind_thinking();
+            dropped = 1;
+        }
         if dropped == 0 {
             error!(error = %err, model = %self.model.id, self.num_turns, "stream_message failed");
             return Err(err);
@@ -1448,9 +1457,7 @@ pub(crate) mod testing {
         StreamResponse {
             message: Message {
                 role: Role::Assistant,
-                content: vec![ContentBlock::Text {
-                    text: RESPONSE_TEXT.into(),
-                }],
+                content: vec![ContentBlock::text(RESPONSE_TEXT)],
                 ..Default::default()
             },
             usage: TokenUsage::default(),
@@ -1464,7 +1471,7 @@ pub(crate) mod testing {
         let last = history.as_slice().last().unwrap();
         assert!(matches!(last.role, Role::User));
         assert!(
-            matches!(&last.content[0], ContentBlock::Text { text } if text == USER_CANCEL_MARKER)
+            matches!(&last.content[0], ContentBlock::Text { text, .. } if text == USER_CANCEL_MARKER)
         );
     }
 
@@ -2422,7 +2429,7 @@ mod tests {
     fn has_interrupt_in_history(history: &[Message]) -> bool {
         history.iter().any(|m| {
             m.content.iter().any(
-                |b| matches!(b, ContentBlock::Text { text } if text.contains(USER_INTERRUPT_TAG)),
+                |b| matches!(b, ContentBlock::Text { text, .. } if text.contains(USER_INTERRUPT_TAG)),
             )
         })
     }
@@ -4297,7 +4304,7 @@ mod tests {
                 .as_slice()
                 .iter()
                 .flat_map(|m| &m.content)
-                .any(|b| matches!(b, ContentBlock::Text { text } if text == PENDING_PROMPT)),
+                .any(|b| matches!(b, ContentBlock::Text { text, .. } if text == PENDING_PROMPT)),
             "{PROMPT_KEPT_MSG}"
         );
     }
@@ -4435,12 +4442,12 @@ mod tests {
             _: RequestOptions,
             _: Option<&'a SessionRef>,
         ) -> BoxFuture<'a, Result<StreamResponse, AgentError>> {
-            let thinking = messages
+            let bound = messages
                 .iter()
                 .flat_map(|m| &m.content)
-                .any(ContentBlock::is_thinking);
+                .any(|b| b.is_thinking() || is_bound(b));
             Box::pin(async move {
-                if self.always || thinking {
+                if self.always || bound {
                     Err(AgentError::api(400, UNBOUND_MESSAGE))
                 } else {
                     Ok(text_response(StopReason::EndTurn))
@@ -4453,25 +4460,37 @@ mod tests {
         }
     }
 
-    #[test_case(false, true, UNBOUND_RECOVER_MSG ; "drops_thinking_and_retries")]
-    #[test_case(true, false, UNBOUND_GIVE_UP_MSG ; "nothing_left_to_drop_surfaces_the_error")]
+    #[test_case(true, false, true, UNBOUND_RECOVER_MSG ; "drops_thinking_and_retries")]
+    #[test_case(false, false, true, UNBOUND_RECOVER_MSG ; "unbinds_signed_text_without_thinking_block")]
+    #[test_case(true, true, false, UNBOUND_GIVE_UP_MSG ; "nothing_left_to_drop_surfaces_the_error")]
     #[tokio::test]
-    async fn unbound_thinking_recovery(always: bool, expected: bool, message: &str) {
+    async fn unbound_thinking_recovery(
+        with_thinking_block: bool,
+        always: bool,
+        expected: bool,
+        message: &str,
+    ) {
         let mut history = History::new(vec![Message::user("go".into())]);
         fit_frame(&mut history, fixed_context(), None, &default_model());
-        history.push(Message {
-            role: Role::Assistant,
-            content: vec![
+        let content = if with_thinking_block {
+            vec![
                 ContentBlock::Thinking {
                     thinking: "hmm".into(),
                     signature: Some("sig".into()),
                     reasoning_id: None,
                     progress_update: false,
                 },
-                ContentBlock::Text {
-                    text: "done".into(),
-                },
-            ],
+                ContentBlock::text("done"),
+            ]
+        } else {
+            vec![ContentBlock::Text {
+                text: "done".into(),
+                thought_signature: Some("sig".into()),
+            }]
+        };
+        history.push(Message {
+            role: Role::Assistant,
+            content,
             ..Default::default()
         });
         let (mut agent, mut event_rx) =
@@ -4486,7 +4505,7 @@ mod tests {
                 .as_slice()
                 .iter()
                 .flat_map(|m| &m.content)
-                .all(|b| !b.is_thinking()),
+                .all(|b| !b.is_thinking() && !is_bound(b)),
             "{message}"
         );
         assert!(
@@ -4692,11 +4711,9 @@ mod tests {
             "{QUEUED_COMPACTED_MSG}"
         );
         assert!(
-            history
-                .as_slice()
-                .iter()
-                .flat_map(|m| &m.content)
-                .any(|b| matches!(b, ContentBlock::Text { text } if text.contains(QUEUED_INPUT))),
+            history.as_slice().iter().flat_map(|m| &m.content).any(
+                |b| matches!(b, ContentBlock::Text { text, .. } if text.contains(QUEUED_INPUT))
+            ),
             "{QUEUED_KEPT_MSG}"
         );
     }
@@ -4749,7 +4766,7 @@ mod tests {
         assert!(matches!(partial.role, Role::Assistant));
         let expected = format!("{PARTIAL}\n\n{}", Cutter::User.cut_reply_note());
         assert!(
-            matches!(&partial.content[0], ContentBlock::Text { text } if *text == expected),
+            matches!(&partial.content[0], ContentBlock::Text { text, .. } if *text == expected),
             "kept text must carry the truncation note so the model never resumes it"
         );
     }
@@ -4789,10 +4806,12 @@ mod tests {
 
         assert_ends_with_cancel_marker(&history);
         assert!(
-            history.as_slice().iter().all(|m| !m
-                .content
+            history
+                .as_slice()
                 .iter()
-                .any(|b| matches!(b, ContentBlock::Text { text } if text.contains(PARTIAL)))),
+                .all(|m| !m.content.iter().any(
+                    |b| matches!(b, ContentBlock::Text { text, .. } if text.contains(PARTIAL))
+                )),
             "failed attempt's text must not reach history"
         );
     }
@@ -6031,9 +6050,7 @@ mod tests {
     }
 
     fn summary_response() -> StreamResponse {
-        assistant_response(vec![ContentBlock::Text {
-            text: SUMMARY.into(),
-        }])
+        assistant_response(vec![ContentBlock::text(SUMMARY)])
     }
 
     /// The continuation lands after the summary, so measuring before it would

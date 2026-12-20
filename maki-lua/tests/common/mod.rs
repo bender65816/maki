@@ -231,12 +231,7 @@ impl Provider for ParkedProvider {
             let first_turn = self.first_turn.lock().unwrap().take();
             let (block, stop_reason) = match first_turn {
                 Some(block) => (block, StopReason::ToolUse),
-                None => (
-                    ContentBlock::Text {
-                        text: self.answer.into(),
-                    },
-                    StopReason::EndTurn,
-                ),
+                None => (ContentBlock::text(self.answer), StopReason::EndTurn),
             };
             Ok(StreamResponse {
                 message: Message {
@@ -246,7 +241,7 @@ impl Provider for ParkedProvider {
                 },
                 usage: TokenUsage::default(),
                 stop_reason: Some(stop_reason),
-                input_transformations: Vec::new(),
+                ..Default::default()
             })
         })
     }

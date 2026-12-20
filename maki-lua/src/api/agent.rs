@@ -2181,7 +2181,9 @@ async fn prompt(
         let partial = replies
             .flat_map(|m| m.content.iter())
             .filter_map(|b| match b {
-                ContentBlock::Text { text } if text != EMPTY_RESPONSE_MARKER => Some(text.as_str()),
+                ContentBlock::Text { text, .. } if text != EMPTY_RESPONSE_MARKER => {
+                    Some(text.as_str())
+                }
                 _ => None,
             })
             .collect::<Vec<_>>()
@@ -2201,7 +2203,7 @@ async fn prompt(
     // leaves the one before it standing.
     let text = replies.next_back().and_then(|m| {
         m.content.iter().find_map(|b| match b {
-            ContentBlock::Text { text } => Some(text.as_str()),
+            ContentBlock::Text { text, .. } => Some(text.as_str()),
             _ => None,
         })
     });
@@ -2654,7 +2656,7 @@ mod tests {
                         assert!(messages.iter().any(|message| {
                             matches!(message.role, Role::Assistant)
                                 && message.content.iter().any(|block| {
-                                    matches!(block, ContentBlock::Text { text } if text.starts_with(PARTIAL_TEXT))
+                                    matches!(block, ContentBlock::Text { text, .. } if text.starts_with(PARTIAL_TEXT))
                                 })
                         }));
                         break;
@@ -2695,9 +2697,7 @@ mod tests {
                 Ok(StreamResponse {
                     message: Message {
                         role: Role::Assistant,
-                        content: vec![ContentBlock::Text {
-                            text: CHILD_RESPONSE.into(),
-                        }],
+                        content: vec![ContentBlock::text(CHILD_RESPONSE)],
                         ..Default::default()
                     },
                     stop_reason: Some(StopReason::EndTurn),
@@ -2845,9 +2845,7 @@ mod tests {
                 Ok(StreamResponse {
                     message: Message {
                         role: Role::Assistant,
-                        content: vec![ContentBlock::Text {
-                            text: CHILD_RESPONSE.into(),
-                        }],
+                        content: vec![ContentBlock::text(CHILD_RESPONSE)],
                         ..Default::default()
                     },
                     stop_reason: Some(StopReason::EndTurn),
@@ -2955,9 +2953,7 @@ mod tests {
                 let content = if first {
                     vec![ContentBlock::tool_use(HANG_CALL_ID, HANG_TOOL, json!({}))]
                 } else {
-                    vec![ContentBlock::Text {
-                        text: CHILD_RESPONSE.into(),
-                    }]
+                    vec![ContentBlock::text(CHILD_RESPONSE)]
                 };
                 Ok(StreamResponse {
                     message: Message {
@@ -3713,7 +3709,7 @@ mod tests {
                 Ok(StreamResponse {
                     message: Message {
                         role: Role::Assistant,
-                        content: vec![ContentBlock::Text { text: text.into() }],
+                        content: vec![ContentBlock::text(text)],
                         ..Default::default()
                     },
                     stop_reason: Some(StopReason::EndTurn),
@@ -4149,9 +4145,9 @@ mod tests {
                 Ok(StreamResponse {
                     message: Message {
                         role: Role::Assistant,
-                        content: vec![ContentBlock::Text {
-                            text: self.replies.lock().await.recv().await.unwrap().into(),
-                        }],
+                        content: vec![ContentBlock::text(
+                            self.replies.lock().await.recv().await.unwrap(),
+                        )],
                         ..Default::default()
                     },
                     stop_reason: Some(StopReason::EndTurn),

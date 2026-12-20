@@ -572,8 +572,8 @@ maki forks only when all of these hold:
 - `input` starts with every message of that request, as `req:messages()`
   gives them. An unset `input` does.
 - The provider declares how long its cache lasts, and that request is
-  younger. Anthropic (Bedrock included) and OpenAI declare 5 minutes. Other
-  providers never fork.
+  younger. Anthropic (Bedrock included), OpenAI and Google declare 5 minutes.
+  Other providers never fork.
 - The session model bills cached input below fresh input, or has no price.
 - The fork, with the output limit of that request, fits the session model's
   window.

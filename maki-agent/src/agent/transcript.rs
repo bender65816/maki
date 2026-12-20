@@ -419,7 +419,7 @@ mod tests {
     }
 
     fn text(text: &str) -> ContentBlock {
-        ContentBlock::Text { text: text.into() }
+        ContentBlock::text(text)
     }
 
     fn thinking() -> ContentBlock {

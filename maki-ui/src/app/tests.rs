@@ -633,9 +633,7 @@ fn a_notice_line_keeps_its_history_position(live: &[LiveStep], saved: &[SavedSte
             SavedStep::Prompt(text) => Message::user(text.into()),
             SavedStep::Reply => Message {
                 role: Role::Assistant,
-                content: vec![ContentBlock::Text {
-                    text: NOTICE_REPLY.into(),
-                }],
+                content: vec![ContentBlock::text(NOTICE_REPLY)],
                 ..Default::default()
             },
         })
@@ -4992,9 +4990,7 @@ fn checkpoint_persists_observations_without_using_them_as_title() {
             Message::observation("build failed".into()),
             Message {
                 role: Role::Assistant,
-                content: vec![ContentBlock::Text {
-                    text: "I will fix it".into(),
-                }],
+                content: vec![ContentBlock::text("I will fix it")],
                 ..Default::default()
             },
         ],
@@ -5624,9 +5620,7 @@ fn seed_rewind_session(session: &mut AppSession) {
         Message {
             role: Role::Assistant,
             content: vec![
-                ContentBlock::Text {
-                    text: "response 1".into(),
-                },
+                ContentBlock::text("response 1"),
                 ContentBlock::tool_use("tool-1", "bash", serde_json::json!({})),
             ],
             ..Default::default()
@@ -5634,9 +5628,7 @@ fn seed_rewind_session(session: &mut AppSession) {
         Message::user("second prompt".into()),
         Message {
             role: Role::Assistant,
-            content: vec![ContentBlock::Text {
-                text: "response 2".into(),
-            }],
+            content: vec![ContentBlock::text("response 2")],
             ..Default::default()
         },
         Message::user("third prompt".into()),
@@ -6233,9 +6225,7 @@ fn streaming_app_with_history() -> App {
         Message::user("hello".into()),
         Message {
             role: Role::Assistant,
-            content: vec![ContentBlock::Text {
-                text: "world".into(),
-            }],
+            content: vec![ContentBlock::text("world")],
             ..Default::default()
         },
     ];
@@ -11654,16 +11644,14 @@ fn turn_response_normalizes_text_and_truncates_unicode() {
     let message = Message {
         role: Role::Assistant,
         content: vec![
-            ContentBlock::Text {
-                text: "  first\n\tsecond ".into(),
-            },
+            ContentBlock::text("  first\n\tsecond "),
             ContentBlock::Thinking {
                 thinking: "ignored".into(),
                 signature: None,
                 reasoning_id: None,
                 progress_update: false,
             },
-            ContentBlock::Text { text: long },
+            ContentBlock::text(long),
         ],
         ..Default::default()
     };
@@ -11679,12 +11667,8 @@ fn turn_response_stops_after_bounded_large_input() {
     let message = Message {
         role: Role::Assistant,
         content: vec![
-            ContentBlock::Text {
-                text: format!("first {}", "x".repeat(1_000_000)),
-            },
-            ContentBlock::Text {
-                text: "not reached".into(),
-            },
+            ContentBlock::text(format!("first {}", "x".repeat(1_000_000))),
+            ContentBlock::text("not reached"),
         ],
         ..Default::default()
     };
