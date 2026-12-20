@@ -378,7 +378,7 @@ pub fn convert_messages(messages: &[Message], system: &str) -> Vec<Value> {
 
                 for block in &msg.content {
                     match block {
-                        ContentBlock::Text { text } => text_parts.push(text.as_str()),
+                        ContentBlock::Text { text, .. } => text_parts.push(text.as_str()),
                         ContentBlock::Image { source } => {
                             image_parts.push(json!({
                                 "type": "image_url",
@@ -423,7 +423,7 @@ pub fn convert_messages(messages: &[Message], system: &str) -> Vec<Value> {
 
                 for block in &msg.content {
                     match block {
-                        ContentBlock::Text { text: t } => text.push_str(t),
+                        ContentBlock::Text { text: t, .. } => text.push_str(t),
                         ContentBlock::Thinking { thinking, .. } => {
                             reasoning_text.push_str(thinking);
                         }
@@ -681,7 +681,7 @@ impl StreamedText {
             });
         }
         if !self.text.is_empty() {
-            blocks.push(ContentBlock::Text { text: self.text });
+            blocks.push(ContentBlock::text(self.text));
         }
         blocks
     }
@@ -967,7 +967,7 @@ data: [DONE]\n\n";
         assert_eq!(resp.usage.cache_read, 40);
         assert_eq!(resp.stop_reason, Some(StopReason::EndTurn));
         assert!(
-            matches!(&resp.message.content[0], ContentBlock::Text { text } if text == "Hello world")
+            matches!(&resp.message.content[0], ContentBlock::Text { text, .. } if text == "Hello world")
         );
         assert!(!resp.message.has_tool_calls());
 
@@ -1079,7 +1079,9 @@ data: [DONE]\n\n";
         assert!(
             matches!(&resp.message.content[0], ContentBlock::Thinking { thinking, .. } if thinking == "Let me think...")
         );
-        assert!(matches!(&resp.message.content[1], ContentBlock::Text { text } if text == "Hello"));
+        assert!(
+            matches!(&resp.message.content[1], ContentBlock::Text { text, .. } if text == "Hello")
+        );
 
         let mut thinking = Vec::new();
         let mut text_deltas = Vec::new();
@@ -1158,7 +1160,7 @@ data: [DONE]\n\n";
             .into_blocks()
             .into_iter()
             .map(|block| match block {
-                ContentBlock::Text { text } => (Kind::Text, text),
+                ContentBlock::Text { text, .. } => (Kind::Text, text),
                 ContentBlock::Thinking { thinking, .. } => (Kind::Reasoning, thinking),
                 other => panic!("unexpected block {other:?}"),
             })
@@ -1173,9 +1175,7 @@ data: [DONE]\n\n";
             Message {
                 role: Role::Assistant,
                 content: vec![
-                    ContentBlock::Text {
-                        text: "thinking...".to_string(),
-                    },
+                    ContentBlock::text("thinking..."),
                     ContentBlock::tool_use("tc_1", "bash", json!({"command": "ls"})),
                 ],
                 ..Default::default()
@@ -1504,9 +1504,7 @@ data: [DONE]\n\n";
                     reasoning_id: None,
                     progress_update: false,
                 },
-                ContentBlock::Text {
-                    text: "Hello".into(),
-                },
+                ContentBlock::text("Hello"),
             ],
             ..Default::default()
         }];
@@ -1570,7 +1568,9 @@ data: [DONE]\n\n";
             "{:?}",
             resp.message.content[0],
         );
-        assert!(matches!(&resp.message.content[1], ContentBlock::Text { text } if text == "Hello"));
+        assert!(
+            matches!(&resp.message.content[1], ContentBlock::Text { text, .. } if text == "Hello")
+        );
 
         let mut thinking_deltas = Vec::new();
         let mut text_deltas = Vec::new();

@@ -15,7 +15,7 @@ use maki_storage::id::SessionRef;
 use super::custom::{self, THINKING_FIELD};
 use super::openai::responses;
 use super::openai_compat::{DEFAULT_MAX_TOKENS_FIELD, OpenAiCompatConfig, OpenAiCompatProvider};
-use super::{KeyRotation, ResolvedAuth, Timeouts};
+use super::{KeyPool, KeyRotation, ResolvedAuth, Timeouts};
 use crate::headers::{HeaderError, header_name, parse_headers};
 use crate::model::{FactSource, Model, ModelEffort, ModelInfo, ThinkingSupport};
 use crate::model_registry;
@@ -424,6 +424,7 @@ pub struct CodecOptions {
     /// Read only by the responses codec, which registration enforces.
     pub replay_reasoning: bool,
     pub build_body: Option<Arc<dyn BodyHook>>,
+    pub key_pool: Option<KeyPool>,
 }
 
 impl CodecOptions {
@@ -442,6 +443,7 @@ impl CodecOptions {
             session_id: SessionCarrier::default(),
             replay_reasoning: false,
             build_body: None,
+            key_pool: None,
         }
     }
 }
@@ -510,10 +512,14 @@ pub fn build(
             replay_reasoning: options.replay_reasoning,
             build_body: options.build_body,
         }),
-        Protocol::Google => Box::new(
-            super::google::Google::with_auth(auth, timeouts)
-                .with_fallback_base_url(fallback_base_url(&options)),
-        ),
+        Protocol::Google => {
+            let mut google = super::google::Google::with_auth(auth, timeouts)
+                .with_fallback_base_url(fallback_base_url(&options));
+            if let Some(pool) = options.key_pool {
+                google = google.with_key_pool(options.slug, options.api_key_env, pool);
+            }
+            Box::new(google)
+        }
     }
 }
 

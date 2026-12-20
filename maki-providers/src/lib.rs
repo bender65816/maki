@@ -53,5 +53,5 @@ pub use types::{
     RequestOptions, Role, StopReason, StreamResponse, THINKING_USAGE, TaskAnswer, TaskEnd,
     TaskSettled, ThinkingConfig, ThinkingFallback, UNKNOWN_IMAGE_MEDIA_TYPE, UNTYPED_BLOCK,
     UsageLimit, accept_sent_images, adapt_images_for_model, dialect, forgive_refused_images,
-    is_deferred_tool, non_empty_tool_result, refuse_sent_images,
+    is_deferred_tool, non_empty_tool_result, refuse_sent_images, uses_google_thinking_level,
 };

@@ -92,8 +92,11 @@ fn create_from(
 ) -> Result<Box<dyn Provider>, AgentError> {
     let protocol = def.protocol.ok_or_else(|| unknown_provider(slug))?;
     let api_key_env = resolve_api_key_env(slug, Some(def));
-    let resolved = ResolvedAuth::bearer(slug, pool.current())?
-        .with_base_url(resolve_base_url(slug, Some(def)));
+    let base_url = resolve_base_url(slug, Some(def));
+    let resolved = match protocol {
+        Protocol::Google => super::google::resolve_auth_from_key(slug, pool.current(), base_url)?,
+        _ => ResolvedAuth::bearer(slug, pool.current())?.with_base_url(base_url),
+    };
     let auth = Arc::new(Mutex::new(resolved));
 
     // No `base_url`: the auth above already put the configured origin in
@@ -102,6 +105,7 @@ fn create_from(
     // since that is how the compat layer finds `<SLUG>_BASE_URL` at all.
     let options = CodecOptions {
         api_key_env: api_key_env.into(),
+        key_pool: Some(pool.clone()),
         ..CodecOptions::new(protocol, slug.to_owned())
     };
     Ok(super::codec::build(options, auth, timeouts))
@@ -1037,5 +1041,61 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(model.billed_cost(&usage, false), None);
+    }
+
+    #[tokio::test]
+    async fn custom_google_protocol_sends_x_goog_api_key_and_exposes_key_rotation() {
+        const SSE_OK: &str = "data: {\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"ok\"}]},\"finishReason\":\"STOP\"}]}\n\n";
+        const SCRIPT: &[Canned] = &[Canned::sse(SSE_OK)];
+        const CUSTOM_SLUG: &str = "my_google";
+        const CARBON_ID: &str = "gemini-4-carbon";
+        const KEY_ONE: &str = "gkey-1";
+        const KEY_TWO: &str = "gkey-2";
+
+        let (url, recorded) = serve(SCRIPT);
+        let mut def = ProviderDef {
+            protocol: Some(Protocol::Google),
+            base_url: Some(url),
+            ..ProviderDef::default()
+        };
+        def.models.push(ModelDef {
+            id: CARBON_ID.into(),
+            ..ModelDef::default()
+        });
+        let pool = KeyPool::from_keys(vec![KEY_ONE.into(), KEY_TWO.into()]);
+        let provider = create_from(CUSTOM_SLUG, &def, &pool, Timeouts::default()).unwrap();
+
+        assert_eq!(provider.keys().map(|k| k.key_count()), Some(2));
+        assert!(provider.prompt_cache_ttl().is_some());
+
+        let model = model_from_def(
+            &def,
+            protocol_spec(Protocol::Google),
+            CUSTOM_SLUG,
+            CARBON_ID,
+        );
+        let (tx, _rx) = unbounded_channel();
+        provider
+            .stream_message(
+                &model,
+                &[Message::user("hi".into())],
+                "",
+                &json!([]),
+                &tx,
+                RequestOptions::default(),
+                None,
+            )
+            .await
+            .unwrap();
+
+        let requests = recorded.lock().unwrap();
+        assert_eq!(
+            requests[0]
+                .headers
+                .get("x-goog-api-key")
+                .map(String::as_str),
+            Some(KEY_ONE)
+        );
+        assert!(requests[0].headers.get("authorization").is_none());
     }
 }

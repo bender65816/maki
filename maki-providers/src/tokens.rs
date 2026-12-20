@@ -28,7 +28,7 @@ pub fn estimate_message_tokens(messages: &[Message]) -> u32 {
             .iter()
             .flat_map(|m| &m.content)
             .fold((0usize, 0u32), |(bytes, images), block| match block {
-                ContentBlock::Text { text } => (bytes + text.len(), images),
+                ContentBlock::Text { text, .. } => (bytes + text.len(), images),
                 ContentBlock::ToolResult { content, .. } => (bytes + content.len(), images),
                 ContentBlock::ToolUse { input, .. } => (bytes + json_len(input), images),
                 ContentBlock::Thinking { thinking, .. } => (bytes + thinking.len(), images),
@@ -181,9 +181,7 @@ mod tests {
     fn text_message(len: usize) -> Message {
         Message {
             role: Role::User,
-            content: vec![ContentBlock::Text {
-                text: "x".repeat(len),
-            }],
+            content: vec![ContentBlock::text("x".repeat(len))],
             ..Default::default()
         }
     }

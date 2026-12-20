@@ -5691,7 +5691,7 @@ milliseconds, and nil for messages saved before the field existed.
 `content` lists blocks:
 
 ```text
-{ type = "text", text }
+{ type = "text", text, thought_signature? }
 { type = "thinking", thinking, signature? }
 { type = "redacted_thinking", data }
 { type = "tool_use", id, name, input, thought_signature? }

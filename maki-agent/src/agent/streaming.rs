@@ -1,10 +1,11 @@
 use std::time::{Duration, Instant};
 
+use maki_config::DEFAULT_MAX_TURN_OUTPUT;
 use maki_providers::provider::Provider;
 use maki_providers::retry::{RetryPolicy, RetryState};
 use maki_providers::{
     ContentBlock, ContextGauge, Message, Model, Overflow, ProviderEvent, RequestOptions,
-    StreamResponse, estimate_prompt_tokens,
+    StreamResponse, estimate_prompt_tokens, uses_google_thinking_level,
 };
 use maki_storage::id::SessionRef;
 use serde_json::Value;
@@ -22,6 +23,10 @@ const FUNCTIONS_PREFIX: &str = "functions.";
 /// least 1024) and rejects a request where the two are equal, so flooring the
 /// cap all the way down to 1024 would trade an overflow for a 400.
 const MIN_OUTPUT_TOKENS: u32 = 4096;
+/// Gemini 3+ counts `thoughtsTokenCount + candidatesTokenCount` against one
+/// 64K single-segment streaming budget, so a 32K default cuts Carbon short
+/// mid-reasoning while explicit smaller caps and >64K long decodes pass through.
+const GEMINI_SINGLE_HOP_OUTPUT: u32 = 65_536;
 /// Each round halves the ask, or lands exactly when the server quoted its own
 /// numbers, so two is enough for both. Past that the prompt is the problem.
 const MAX_BUDGET_RETRIES: u32 = 2;
@@ -140,11 +145,19 @@ impl From<StreamError> for AgentError {
 ///
 /// [`compaction::reserved`]: super::compaction::reserved
 fn planned_output(model: &Model, opts: RequestOptions, budget: u32, prompt: u32) -> u32 {
+    let base_budget = if uses_google_thinking_level(&model.id)
+        && opts.thinking.is_enabled()
+        && budget >= DEFAULT_MAX_TURN_OUTPUT
+    {
+        budget.max(GEMINI_SINGLE_HOP_OUTPUT)
+    } else {
+        budget
+    };
     let thinking_room = opts
         .thinking
         .reserved_thinking(model)
         .map_or(0, |n| n.saturating_mul(2));
-    budget
+    base_budget
         .max(thinking_room)
         .min(model.max_output_tokens.unwrap_or(u32::MAX))
         .min(model.context_window.saturating_sub(prompt))
@@ -303,7 +316,11 @@ pub(crate) async fn stream_with_retry(
                 canonicalize_tool_names(&mut r.message);
                 emit_api_request(model, &r, opts, started.elapsed());
                 if let Some(gauge) = gauge.as_deref_mut() {
-                    gauge.record(r.usage.total_input().min(u32::MAX as u64) as u32);
+                    let context_used = match r.context_input_tokens {
+                        Some(initial_prompt) => initial_prompt.saturating_add(r.usage.output),
+                        None => r.usage.total_input(),
+                    };
+                    gauge.record(context_used.min(u32::MAX as u64) as u32);
                 }
                 return Ok(Answered {
                     response: r,
@@ -627,7 +644,7 @@ mod tests {
         let mut message = Message {
             role: Role::Assistant,
             content: vec![
-                ContentBlock::Text { text: "hi".into() },
+                ContentBlock::text("hi"),
                 ContentBlock::tool_use("t1", "functions.bash", json!({})),
                 ContentBlock::tool_use("t2", "read", json!({})),
                 ContentBlock::tool_use("t3", "my_functions.x", json!({})),
@@ -1127,5 +1144,18 @@ mod tests {
 
         assert!(result.is_err(), "the lone key is never accepted");
         assert_eq!(server.keys_seen().len(), requests as usize);
+    }
+
+    #[test_case(TURN_BUDGET, 10_000, GEMINI_SINGLE_HOP_OUTPUT ; "upgrades_default_32k_to_64k_single_hop")]
+    #[test_case(262_144, 10_000, 262_144 ; "passes_through_long_decode_budget")]
+    #[test_case(16_384, 10_000, 16_384 ; "preserves_smaller_summary_budget")]
+    #[test_case(TURN_BUDGET, 1_030_000, 18_576 ; "clamps_to_remaining_unified_window")]
+    fn gemini_4_planned_output_budgets(budget: u32, prompt: u32, expected: u32) {
+        let carbon = Model::from_spec("google/gemini-4-carbon").unwrap();
+        let opts = RequestOptions {
+            thinking: ThinkingConfig::Adaptive,
+            ..RequestOptions::default()
+        };
+        assert_eq!(planned_output(&carbon, opts, budget, prompt), expected);
     }
 }

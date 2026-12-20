@@ -338,9 +338,7 @@ mod tests {
     }
 
     fn answer_turn() -> AgentEvent {
-        turn(vec![ContentBlock::Text {
-            text: ANSWER.into(),
-        }])
+        turn(vec![ContentBlock::text(ANSWER)])
     }
 
     fn closed(id: &str) -> Envelope {

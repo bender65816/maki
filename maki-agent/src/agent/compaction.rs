@@ -1014,7 +1014,7 @@ impl Summarizer<'_> {
                 SummaryFault::Truncated if retries_cut => {
                     retried_cut = true;
                     warn!(attempt, model = %model.id, "compaction summary cut at its output limit, asking for a shorter one");
-                    if let Some(ContentBlock::Text { text }) = messages
+                    if let Some(ContentBlock::Text { text, .. }) = messages
                         .last_mut()
                         .and_then(|prompt| prompt.content.last_mut())
                     {
@@ -1356,9 +1356,7 @@ fn strip_images(messages: &mut [Message]) {
     for msg in messages {
         for block in &mut msg.content {
             if matches!(block, ContentBlock::Image { .. }) {
-                *block = ContentBlock::Text {
-                    text: IMAGE_PLACEHOLDER.into(),
-                };
+                *block = ContentBlock::text(IMAGE_PLACEHOLDER);
             }
         }
     }
@@ -1570,34 +1568,26 @@ mod tests {
         let history = vec![
             Message {
                 role: Role::User,
-                content: vec![ContentBlock::Text {
-                    text: "summarized".into(),
-                }],
+                content: vec![ContentBlock::text("summarized")],
                 created_at: Some(100),
                 ..Default::default()
             },
             Message {
                 role: Role::User,
-                content: vec![ContentBlock::Text {
-                    text: "first kept".into(),
-                }],
+                content: vec![ContentBlock::text("first kept")],
                 created_at: Some(1_000),
                 ..Default::default()
             },
             Message {
                 role: Role::Assistant,
-                content: vec![ContentBlock::Text {
-                    text: "kept".into(),
-                }],
+                content: vec![ContentBlock::text("kept")],
                 created_at: Some(2_000),
                 ..Default::default()
             },
         ];
         let summary = Message {
             role: Role::Assistant,
-            content: vec![ContentBlock::Text {
-                text: "the summary".into(),
-            }],
+            content: vec![ContentBlock::text("the summary")],
             ..Default::default()
         };
 
@@ -1893,9 +1883,7 @@ mod tests {
             Message::user("first".into()),
             Message {
                 role: Role::Assistant,
-                content: vec![ContentBlock::Text {
-                    text: "reply".into(),
-                }],
+                content: vec![ContentBlock::text("reply")],
                 ..Default::default()
             },
         ]);
@@ -1957,7 +1945,7 @@ mod tests {
     }
 
     #[test_case(vec![] ; "no_content")]
-    #[test_case(vec![ContentBlock::Text { text: " \n".into() }] ; "blank_text")]
+    #[test_case(vec![ContentBlock::text(" \n")] ; "blank_text")]
     #[test_case(vec![ContentBlock::Thinking { thinking: KEPT_TEXT.into(), signature: None, reasoning_id: None, progress_update: false }] ; "thinking_only")]
     #[tokio::test]
     async fn a_failed_compaction_leaves_the_context_alone(content: Vec<ContentBlock>) {
@@ -2310,12 +2298,12 @@ mod tests {
         let requests = provider.requests.lock().unwrap();
         assert!(matches!(
             &requests[0].last().unwrap().content[0],
-            ContentBlock::Text { text }
+            ContentBlock::Text { text, .. }
                 if text.contains(CONFIG_EXTRA) && text.contains(REQUEST_EXTRA)
         ));
         assert!(matches!(
             &history.as_slice().last().unwrap().content[0],
-            ContentBlock::Text { text } if text == POST
+            ContentBlock::Text { text, .. } if text == POST
         ));
     }
 
@@ -2507,9 +2495,7 @@ mod tests {
         let provider = MockProvider::new(vec![Ok(StreamResponse {
             message: Message {
                 role: Role::Assistant,
-                content: vec![ContentBlock::Text {
-                    text: SUMMARY.into(),
-                }],
+                content: vec![ContentBlock::text(SUMMARY)],
                 ..Default::default()
             },
             usage,
@@ -3245,7 +3231,7 @@ mod tests {
                     reasoning_id: None,
                     progress_update: false,
                 },
-                ContentBlock::Text { text: text.into() },
+                ContentBlock::text(text),
             ],
             ..Default::default()
         }
@@ -3368,12 +3354,7 @@ mod tests {
         assert_eq!(sent.len(), transcript.len() + 1);
         let prompt = sent.last().unwrap().first_text_content().unwrap();
         assert!(prompt.starts_with(FORK_TEXT_ONLY));
-        assert_eq!(
-            history.as_slice()[1].content,
-            [ContentBlock::Text {
-                text: SUMMARY.into()
-            }]
-        );
+        assert_eq!(history.as_slice()[1].content, [ContentBlock::text(SUMMARY)]);
     }
 
     /// One way a fork can stop paying, set up on a session that would
@@ -3658,9 +3639,7 @@ mod tests {
             content: vec![tool_result("orphan"), image.clone()],
             ..Default::default()
         };
-        orphan.content.push(ContentBlock::Text {
-            text: "keep text".into(),
-        });
+        orphan.content.push(ContentBlock::text("keep text"));
         let chat_image = Message {
             role: Role::User,
             content: vec![image],
@@ -3681,13 +3660,12 @@ mod tests {
                 ))
         );
         assert!(
-            request
-                .iter()
-                .flat_map(|message| &message.content)
-                .any(|block| matches!(block, ContentBlock::Text { text } if text == "keep text"))
+            request.iter().flat_map(|message| &message.content).any(
+                |block| matches!(block, ContentBlock::Text { text, .. } if text == "keep text")
+            )
         );
         assert!(request.iter().flat_map(|message| &message.content).any(
-            |block| matches!(block, ContentBlock::Text { text } if text == IMAGE_PLACEHOLDER)
+            |block| matches!(block, ContentBlock::Text { text, .. } if text == IMAGE_PLACEHOLDER)
         ));
     }
 
@@ -3749,9 +3727,11 @@ mod tests {
         strip_images(&mut messages);
         assert_eq!(messages[0].content.len(), 2);
         assert!(
-            matches!(&messages[0].content[0], ContentBlock::Text { text } if text == IMAGE_PLACEHOLDER)
+            matches!(&messages[0].content[0], ContentBlock::Text { text, .. } if text == IMAGE_PLACEHOLDER)
         );
-        assert!(matches!(&messages[0].content[1], ContentBlock::Text { text } if text == "hello"));
+        assert!(
+            matches!(&messages[0].content[1], ContentBlock::Text { text, .. } if text == "hello")
+        );
     }
 
     #[test]
@@ -3765,9 +3745,7 @@ mod tests {
                     reasoning_id: None,
                     progress_update: false,
                 },
-                ContentBlock::Text {
-                    text: "hello".into(),
-                },
+                ContentBlock::text("hello"),
                 ContentBlock::RedactedThinking {
                     data: "opaque".into(),
                 },
@@ -3776,7 +3754,9 @@ mod tests {
         }];
         strip_thinking(&mut messages);
         assert_eq!(messages[0].content.len(), 1);
-        assert!(matches!(&messages[0].content[0], ContentBlock::Text { text } if text == "hello"));
+        assert!(
+            matches!(&messages[0].content[0], ContentBlock::Text { text, .. } if text == "hello")
+        );
     }
 
     #[test_case(OLD_RESULT.len() + NEW_RESULT.len(), &[OLD_RESULT, NEW_RESULT] ; "whole_tail_fits")]
@@ -3788,9 +3768,7 @@ mod tests {
             content: vec![
                 ContentBlock::tool_result("t1", OLD_RESULT, false),
                 ContentBlock::tool_result("t2", NEW_RESULT, false),
-                ContentBlock::Text {
-                    text: KEPT_TEXT.into(),
-                },
+                ContentBlock::text(KEPT_TEXT),
             ],
             ..Default::default()
         }];
@@ -3802,7 +3780,7 @@ mod tests {
             );
         }
         assert!(
-            matches!(&messages[0].content[2], ContentBlock::Text { text } if text == KEPT_TEXT)
+            matches!(&messages[0].content[2], ContentBlock::Text { text, .. } if text == KEPT_TEXT)
         );
     }
 
@@ -4006,7 +3984,7 @@ mod tests {
             messages
                 .iter()
                 .flat_map(|message| &message.content)
-                .any(|block| matches!(block, ContentBlock::Text { text } if text == CARRIED))
+                .any(|block| matches!(block, ContentBlock::Text { text, .. } if text == CARRIED))
         };
         assert!(
             !carried(&provider.requests.lock().unwrap()[0]),
@@ -4022,9 +4000,7 @@ mod tests {
             Message::observation("[monitor] build failed".into()),
             Message {
                 role: Role::Assistant,
-                content: vec![ContentBlock::Text {
-                    text: "I will fix it".into(),
-                }],
+                content: vec![ContentBlock::text("I will fix it")],
                 ..Default::default()
             },
         ]);
@@ -4042,12 +4018,7 @@ mod tests {
             tool_use("expected"),
             Message {
                 role: Role::User,
-                content: vec![
-                    tool_result("mismatched"),
-                    ContentBlock::Text {
-                        text: "keep me".into(),
-                    },
-                ],
+                content: vec![tool_result("mismatched"), ContentBlock::text("keep me")],
                 ..Default::default()
             },
             Message::user("prompt".into()),
@@ -4058,7 +4029,7 @@ mod tests {
 
         assert_eq!(messages.len(), 2);
         assert!(
-            matches!(&messages[0].content[..], [ContentBlock::Text { text }] if text == "keep me")
+            matches!(&messages[0].content[..], [ContentBlock::Text { text, .. }] if text == "keep me")
         );
         assert_tool_results_have_calls(&messages);
     }
@@ -4072,7 +4043,9 @@ mod tests {
         truncate_oldest_round(&mut messages);
         assert_tool_results_have_calls(&messages);
         assert_eq!(messages.len(), 1);
-        assert!(matches!(&messages[0].content[0], ContentBlock::Text { text } if text == "second"));
+        assert!(
+            matches!(&messages[0].content[0], ContentBlock::Text { text, .. } if text == "second")
+        );
     }
 
     #[test]
@@ -4094,7 +4067,7 @@ mod tests {
         assert_tool_results_have_calls(&messages);
         assert_eq!(messages.len(), 1);
         assert!(
-            matches!(&messages[0].content[0], ContentBlock::Text { text } if text == "keep me")
+            matches!(&messages[0].content[0], ContentBlock::Text { text, .. } if text == "keep me")
         );
     }
 
@@ -4112,7 +4085,7 @@ mod tests {
         assert_tool_results_have_calls(&messages);
         assert_eq!(messages.len(), 1);
         assert!(
-            matches!(&messages[0].content[0], ContentBlock::Text { text } if text == "no tool result")
+            matches!(&messages[0].content[0], ContentBlock::Text { text, .. } if text == "no tool result")
         );
     }
 
@@ -4129,9 +4102,7 @@ mod tests {
         let mut messages = vec![
             Message {
                 role: Role::Assistant,
-                content: vec![ContentBlock::Text {
-                    text: "reply".into(),
-                }],
+                content: vec![ContentBlock::text("reply")],
                 ..Default::default()
             },
             Message::user("keep me".into()),
@@ -4140,7 +4111,7 @@ mod tests {
         assert_tool_results_have_calls(&messages);
         assert_eq!(messages.len(), 1);
         assert!(
-            matches!(&messages[0].content[0], ContentBlock::Text { text } if text == "keep me")
+            matches!(&messages[0].content[0], ContentBlock::Text { text, .. } if text == "keep me")
         );
     }
 
@@ -4151,9 +4122,7 @@ mod tests {
         let mut messages = vec![
             Message {
                 role: Role::Assistant,
-                content: vec![ContentBlock::Text {
-                    text: "plain reply".into(),
-                }],
+                content: vec![ContentBlock::text("plain reply")],
                 ..Default::default()
             },
             Message {
@@ -4172,7 +4141,7 @@ mod tests {
         assert_tool_results_have_calls(&messages);
         assert_eq!(messages.len(), 1);
         assert!(
-            matches!(&messages[0].content[..], [ContentBlock::Text { text }] if text == "keep me")
+            matches!(&messages[0].content[..], [ContentBlock::Text { text, .. }] if text == "keep me")
         );
     }
 }

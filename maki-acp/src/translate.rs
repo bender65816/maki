@@ -445,7 +445,7 @@ fn replay_assistant(
 ) {
     for block in &msg.content {
         match block {
-            MsgBlock::Text { text } => updates.push(text_delta(text)),
+            MsgBlock::Text { text, .. } => updates.push(text_delta(text)),
             MsgBlock::Thinking {
                 thinking,
                 progress_update: true,
@@ -589,9 +589,7 @@ mod tests {
                     reasoning_id: None,
                     progress_update: false,
                 },
-                MsgBlock::Text {
-                    text: "let me check".into(),
-                },
+                MsgBlock::text("let me check"),
                 MsgBlock::tool_use("tu-1", "bash", serde_json::json!({"command": "ls"})),
             ]),
             Message {
@@ -600,9 +598,7 @@ mod tests {
                 display_text: None,
                 ..Default::default()
             },
-            assistant(vec![MsgBlock::Text {
-                text: "done".into(),
-            }]),
+            assistant(vec![MsgBlock::text("done")]),
         ];
 
         insta::with_settings!({sort_maps => true}, {
@@ -633,7 +629,7 @@ mod tests {
         let messages = [
             observation_with(Some(NOTICE_LINE)),
             Message::user(PROMPT.into()),
-            assistant(vec![MsgBlock::Text { text: REPLY.into() }]),
+            assistant(vec![MsgBlock::text(REPLY)]),
         ];
 
         let json = updates_json(&messages);

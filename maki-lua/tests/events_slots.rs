@@ -2329,7 +2329,7 @@ const COMPACTION_OVER: &str = "the compaction is over";
 fn text_message(role: Role, text: &str) -> Message {
     Message {
         role,
-        content: vec![ContentBlock::Text { text: text.into() }],
+        content: vec![ContentBlock::text(text)],
         ..Default::default()
     }
 }

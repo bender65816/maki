@@ -896,7 +896,9 @@ mod tests {
 
         let resp = parser.finish();
         assert_eq!(resp.usage.input, 10);
-        assert!(matches!(&resp.message.content[0], ContentBlock::Text { text } if text == "Hello"));
+        assert!(
+            matches!(&resp.message.content[0], ContentBlock::Text { text, .. } if text == "Hello")
+        );
         assert!(
             iter::from_fn(|| rx.try_recv().ok())
                 .any(|e| matches!(e, ProviderEvent::TextDelta { text } if text == "Hello"))

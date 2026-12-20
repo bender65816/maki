@@ -995,8 +995,14 @@ impl Model {
     /// would redefine `high` rather than bound it. [`Self::thinking_ceiling`]
     /// does the bounding.
     pub fn max_thinking_budget(&self) -> Option<u32> {
-        self.max_output_tokens
-            .map(|n| (n / 2).max(MIN_THINKING_BUDGET))
+        self.max_output_tokens.map(|n| {
+            let half = (n / 2).max(MIN_THINKING_BUDGET);
+            if self.family == ModelFamily::Gemini {
+                half.min(FALLBACK_MAX_THINKING_BUDGET)
+            } else {
+                half
+            }
+        })
     }
 
     /// Named thinking choices, cheapest first. Explicit wire-level names take

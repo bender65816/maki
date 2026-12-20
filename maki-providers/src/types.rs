@@ -365,7 +365,7 @@ pub async fn adapt_images_for_model<'a>(
     model: &Model,
     messages: &'a [Message],
 ) -> Cow<'a, [Message]> {
-    let note = |text: &str| ContentBlock::Text { text: text.into() };
+    let note = |text: &str| ContentBlock::text(text);
     let mut edits: Vec<(usize, usize, ContentBlock)> = Vec::new();
     for image in plan_images(model, messages) {
         // Decoding is the slow part, so a withheld image skips it, and a long
@@ -458,6 +458,8 @@ impl Role {
 pub enum ContentBlock {
     Text {
         text: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        thought_signature: Option<String>,
     },
     Thinking {
         thinking: String,
@@ -609,6 +611,13 @@ impl MessageKind {
 }
 
 impl ContentBlock {
+    pub fn text(text: impl Into<String>) -> Self {
+        Self::Text {
+            text: text.into(),
+            thought_signature: None,
+        }
+    }
+
     pub fn tool_use(id: impl Into<String>, name: impl Into<String>, input: Value) -> Self {
         Self::ToolUse {
             id: id.into(),
@@ -868,9 +877,7 @@ impl Message {
     pub fn empty_marker() -> Self {
         Self {
             role: Role::Assistant,
-            content: vec![ContentBlock::Text {
-                text: EMPTY_RESPONSE_MARKER.into(),
-            }],
+            content: vec![ContentBlock::text(EMPTY_RESPONSE_MARKER)],
             ..Default::default()
         }
     }
@@ -880,7 +887,7 @@ impl Message {
     pub fn observation(text: String) -> Self {
         Self {
             role: Role::User,
-            content: vec![ContentBlock::Text { text }],
+            content: vec![ContentBlock::text(text)],
             kind: MessageKind::Observation,
             ..Default::default()
         }
@@ -935,7 +942,7 @@ impl Message {
     pub fn context_update(text: String, update: FactsUpdate) -> Self {
         Self {
             role: Role::User,
-            content: vec![ContentBlock::Text { text }],
+            content: vec![ContentBlock::text(text)],
             kind: MessageKind::ContextUpdate(Arc::new(update)),
             ..Default::default()
         }
@@ -968,7 +975,7 @@ impl Message {
     pub fn user(text: String) -> Self {
         Self {
             role: Role::User,
-            content: vec![ContentBlock::Text { text }],
+            content: vec![ContentBlock::text(text)],
             ..Default::default()
         }
     }
@@ -976,7 +983,7 @@ impl Message {
     pub fn user_display(ai_text: String, display: String) -> Self {
         Self {
             role: Role::User,
-            content: vec![ContentBlock::Text { text: ai_text }],
+            content: vec![ContentBlock::text(ai_text)],
             display_text: Some(display),
             ..Default::default()
         }
@@ -988,7 +995,7 @@ impl Message {
             .map(|source| ContentBlock::Image { source })
             .collect();
         if !text.is_empty() {
-            content.push(ContentBlock::Text { text });
+            content.push(ContentBlock::text(text));
         }
         Self {
             role: Role::User,
@@ -1000,7 +1007,7 @@ impl Message {
     pub fn synthetic(text: String) -> Self {
         Self {
             role: Role::User,
-            content: vec![ContentBlock::Text { text }],
+            content: vec![ContentBlock::text(text)],
             display_text: Some(String::new()),
             ..Default::default()
         }
@@ -1016,7 +1023,7 @@ impl Message {
 
     pub fn first_text_content(&self) -> Option<&str> {
         self.content.iter().find_map(|b| match b {
-            ContentBlock::Text { text } if !text.trim().is_empty() => Some(text.as_str()),
+            ContentBlock::Text { text, .. } if !text.trim().is_empty() => Some(text.as_str()),
             _ => None,
         })
     }
@@ -1142,6 +1149,10 @@ const ADAPTIVE_SINCE_OPUS: (u32, u32) = (4, 7);
 /// calls as plain text.
 const THINKS_BY_DEFAULT_SINCE: (u32, u32) = (5, 0);
 const GEMINI_LEVEL_SINCE: u32 = 3;
+const GEMINI_4_SINCE: u32 = 4;
+const GEMINI_DROP_SAMPLING_SINCE: (u32, u32) = (3, 6);
+const GEMINI_3_5_VERSION: (u32, u32) = (3, 5);
+const GEMINI_NO_MINIMAL_FLASH_SINCE: (u32, u32) = (3, 8);
 const OPUS: &str = "opus";
 /// Ask any other model for `updates` and its reasoning comes back empty, with
 /// no update in its place, so it keeps `summarized`.
@@ -1153,6 +1164,11 @@ const PROGRESS_UPDATES_SINCE: [(&str, (u32, u32)); 4] = [
 ];
 const CLAUDE: &str = "claude";
 const GEMINI: &str = "gemini";
+const PRO: &str = "pro";
+const LITE: &str = "lite";
+const NEON: &str = "neon";
+const HYDROGEN: &str = "hydrogen";
+const HELIUM: &str = "helium";
 const LATEST: &str = "latest";
 const SNAPSHOT_DATE_LEN: usize = "20250514".len();
 
@@ -1207,9 +1223,11 @@ fn writes_progress_updates(model_id: &str) -> bool {
 }
 
 /// Read off the id like [`requires_adaptive`], so `off` is gone for these
-/// models on every provider that serves them.
+/// models on every provider that serves them. Gemini 3+ and Gemini 4 cannot
+/// disable thinking either.
 pub(crate) fn thinks_by_default(model_id: &str) -> bool {
     claude_version(model_id).is_some_and(|(_, version)| version >= THINKS_BY_DEFAULT_SINCE)
+        || uses_google_thinking_level(model_id)
 }
 
 /// The releases that made thinking adaptive-only also reject any sampling
@@ -1218,22 +1236,111 @@ pub(crate) fn rejects_sampling(model_id: &str) -> bool {
     requires_adaptive(model_id)
 }
 
-/// Gemini 3+ and the `-latest` aliases take `thinkingLevel` (`low`, `medium`,
-/// `high`) in place of `thinkingBudget`. Only the 2.x series speaks budgets;
-/// `minimal` is omitted from the dialect because Pro and Gemini 4 reject it
-/// with a 400.
-fn uses_google_thinking_level(model_id: &str) -> bool {
-    let mut tokens = model_id
+fn gemini_tokens(model_id: &str) -> impl Iterator<Item = &str> {
+    model_id
         .split(|c: char| !c.is_ascii_alphanumeric())
         .skip_while(|token| *token != GEMINI)
-        .skip(1);
-    let Some(first) = tokens.next() else {
+        .skip(1)
+}
+
+fn is_gemini_helium(model_id: &str) -> bool {
+    gemini_tokens(model_id).next() == Some(HELIUM)
+}
+
+pub(crate) fn gemini_version(model_id: &str) -> Option<(u32, u32)> {
+    let mut tokens = gemini_tokens(model_id);
+    let major = version_number(tokens.next()?)?;
+    let minor = tokens.next().and_then(version_number).unwrap_or(0);
+    Some((major, minor))
+}
+
+pub(crate) fn is_gemini_4_or_newer(model_id: &str) -> bool {
+    is_gemini_helium(model_id)
+        || gemini_version(model_id).is_some_and(|(major, _)| major >= GEMINI_4_SINCE)
+}
+
+/// Gemini 3.5 Flash-Lite, Gemini 3.6+, Gemini 4, and Gemini Helium ignore
+/// custom `top_p` and `temperature` sampling parameters.
+pub(crate) fn ignores_google_sampling(model_id: &str) -> bool {
+    if is_gemini_helium(model_id) {
+        return true;
+    }
+    let Some(version) = gemini_version(model_id) else {
         return false;
     };
-    if let Some(major) = version_number(first) {
+    version >= GEMINI_DROP_SAMPLING_SINCE
+        || (version == GEMINI_3_5_VERSION && gemini_tokens(model_id).any(|t| t == LITE))
+}
+
+/// Gemini 3+, Gemini Helium, and the `-latest` aliases take `thinkingLevel` in
+/// place of `thinkingBudget`. Only the 2.x series speaks budgets.
+pub fn uses_google_thinking_level(model_id: &str) -> bool {
+    if is_gemini_helium(model_id) {
+        return true;
+    }
+    if let Some((major, _)) = gemini_version(model_id) {
         major >= GEMINI_LEVEL_SINCE
     } else {
-        tokens.any(|token| token == LATEST)
+        let mut tokens = gemini_tokens(model_id);
+        tokens.next().is_some() && tokens.any(|token| token == LATEST)
+    }
+}
+
+/// Gemini Helium accepts all five levels (`minimal` through `xhigh`).
+const GEMINI_HELIUM_DIALECT: EffortDialect<'static> = EffortDialect {
+    name: None,
+    supported: &[
+        Effort::Minimal,
+        Effort::Low,
+        Effort::Medium,
+        Effort::High,
+        Effort::XHigh,
+    ],
+    adaptive: None,
+    off: None,
+};
+
+/// Gemini 4 Neon and Hydrogen accept `low` through `xhigh` (`minimal` 400s).
+const GEMINI_XHIGH_DIALECT: EffortDialect<'static> = EffortDialect {
+    name: None,
+    supported: &[Effort::Low, Effort::Medium, Effort::High, Effort::XHigh],
+    adaptive: None,
+    off: None,
+};
+
+/// Gemini 3 Flash / Flash-Lite (prior to 3.8) accept `minimal` through `high`.
+const GEMINI_MINIMAL_DIALECT: EffortDialect<'static> = EffortDialect {
+    name: None,
+    supported: &[Effort::Minimal, Effort::Low, Effort::Medium, Effort::High],
+    adaptive: None,
+    off: None,
+};
+
+/// Resolves the `thinkingLevel` dialect for a Google model, or `None` for 2.x
+/// models that still take `thinkingBudget`.
+pub(crate) fn google_effort_dialect(model_id: &str) -> Option<&'static EffortDialect<'static>> {
+    if !uses_google_thinking_level(model_id) {
+        return None;
+    }
+    if is_gemini_helium(model_id) {
+        return Some(&GEMINI_HELIUM_DIALECT);
+    }
+    let Some(version) = gemini_version(model_id) else {
+        return Some(&dialect::GEMINI);
+    };
+    if version.0 >= GEMINI_4_SINCE {
+        let has_xhigh = gemini_tokens(model_id).any(|t| t == NEON || t == HYDROGEN);
+        return Some(if has_xhigh {
+            &GEMINI_XHIGH_DIALECT
+        } else {
+            &dialect::GEMINI
+        });
+    }
+    let is_pro = gemini_tokens(model_id).any(|t| t == PRO);
+    if is_pro || version >= GEMINI_NO_MINIMAL_FLASH_SINCE {
+        Some(&dialect::GEMINI)
+    } else {
+        Some(&GEMINI_MINIMAL_DIALECT)
     }
 }
 
@@ -1734,12 +1841,12 @@ impl ThinkingConfig {
     /// `max` is Google's own documented ceiling on thinking, which is a
     /// capability and so part of resolving the level, not a trim.
     pub fn apply_google_thinking(self, body: &mut Value, model: &Model, max: u32) {
-        if uses_google_thinking_level(&model.id) {
+        if let Some(dialect) = google_effort_dialect(&model.id) {
             if matches!(self, Self::Off) {
                 return;
             }
             let mut config = json!({"includeThoughts": true});
-            if let Some(level) = self.effort_str(&dialect::GEMINI, model) {
+            if let Some(level) = self.effort_str(dialect, model) {
                 config["thinkingLevel"] = json!(level);
             }
             body["generationConfig"]["thinkingConfig"] = config;
@@ -1926,6 +2033,7 @@ pub struct InputTransformation {
 pub struct StreamResponse {
     pub message: Message,
     pub usage: TokenUsage,
+    pub context_input_tokens: Option<u64>,
     pub stop_reason: Option<StopReason>,
     pub input_transformations: Vec<InputTransformation>,
 }
@@ -2095,7 +2203,7 @@ mod tests {
         let msg = Message::user_with_images("hello".into(), vec![source]);
         assert_eq!(msg.content.len(), 2);
         assert!(matches!(&msg.content[0], ContentBlock::Image { .. }));
-        assert!(matches!(&msg.content[1], ContentBlock::Text { text } if text == "hello"));
+        assert!(matches!(&msg.content[1], ContentBlock::Text { text, .. } if text == "hello"));
     }
 
     #[test]
@@ -2228,9 +2336,7 @@ mod tests {
                 display_text: Some(STORED_DISPLAY_TEXT.into()),
                 created_at: Some(STORED_AT),
                 content: vec![
-                    ContentBlock::Text {
-                        text: PROMPT.into(),
-                    },
+                    ContentBlock::text(PROMPT),
                     ContentBlock::Image {
                         source: ImageSource::new(ImageMediaType::Png, INTERNED_DATA.into()),
                     },
@@ -2377,7 +2483,7 @@ mod tests {
     #[test_case(|m: &mut Message| m.role = Role::Assistant, false ; "from_assistant")]
     #[test_case(|m: &mut Message| m.display_text = Some(PROMPT.into()), false ; "visible")]
     #[test_case(|m: &mut Message| m.content = vec![ContentBlock::tool_result("t1", PROMPT, false)], false ; "tool_result")]
-    #[test_case(|m: &mut Message| m.content.push(ContentBlock::Text { text: PROMPT.into() }), false ; "two_blocks")]
+    #[test_case(|m: &mut Message| m.content.push(ContentBlock::text(PROMPT)), false ; "two_blocks")]
     #[test_case(|m: &mut Message| m.kind = MessageKind::Turn, false ; "not_an_update")]
     fn host_context_update_is_the_constructed_shape(change: fn(&mut Message), expected: bool) {
         let mut message = Message::context_update(UPDATE_TEXT.into(), plan_mode_facts());
@@ -2535,9 +2641,7 @@ mod tests {
                 source: fine.clone(),
             }]),
             carries(vec![
-                ContentBlock::Text {
-                    text: CAPTION.into(),
-                },
+                ContentBlock::text(CAPTION),
                 ContentBlock::Image {
                     source: ImageSource::new(
                         ImageMediaType::Png,
@@ -2558,7 +2662,7 @@ mod tests {
             "an untouched image must not be re-encoded"
         );
         assert!(
-            matches!(&adapted[2].content[0], ContentBlock::Text { text } if text == CAPTION),
+            matches!(&adapted[2].content[0], ContentBlock::Text { text, .. } if text == CAPTION),
             "the blocks beside a repaired one must survive"
         );
         let ContentBlock::Image { source } = &history[2].content[1] else {
@@ -2580,9 +2684,7 @@ mod tests {
                 Arc::from(crate::image::png_base64(2600, 30)),
             ),
         };
-        let text = ContentBlock::Text {
-            text: "look".into(),
-        };
+        let text = ContentBlock::text("look");
         let blocks = adapt(&model, vec![text, oversized]).await;
         assert!(matches!(&blocks[0], ContentBlock::Text { .. }));
         let ContentBlock::Image { source } = &blocks[1] else {
@@ -2617,7 +2719,7 @@ mod tests {
             );
             assert!(
                 after[..total - kept].iter().all(
-                    |b| matches!(b, ContentBlock::Text { text } if text == IMAGE_EVICTED_NOTE)
+                    |b| matches!(b, ContentBlock::Text { text, .. } if text == IMAGE_EVICTED_NOTE)
                 ),
                 "the oldest images are the ones that make way"
             );
@@ -2646,7 +2748,7 @@ mod tests {
                 .iter()
                 .enumerate()
                 .filter(
-                    |(_, b)| matches!(b, ContentBlock::Text { text } if text == IMAGE_EVICTED_NOTE),
+                    |(_, b)| matches!(b, ContentBlock::Text { text, .. } if text == IMAGE_EVICTED_NOTE),
                 )
                 .map(|(i, _)| i)
                 .collect()
@@ -2654,7 +2756,7 @@ mod tests {
         let blocks = adapt(&model, content).await;
         assert_eq!(evicted(&blocks), evicted(&adapt(&model, readable).await));
         assert!(
-            matches!(&blocks[MAX_IMAGES], ContentBlock::Text { text } if text == IMAGE_UNUSABLE_NOTE)
+            matches!(&blocks[MAX_IMAGES], ContentBlock::Text { text, .. } if text == IMAGE_UNUSABLE_NOTE)
         );
     }
 
@@ -2666,7 +2768,9 @@ mod tests {
         let blocks = adapt(&model, vec![tool_result, unreadable_block()]).await;
         assert_eq!(blocks.len(), 2);
         assert!(matches!(&blocks[0], ContentBlock::ToolResult { .. }));
-        assert!(matches!(&blocks[1], ContentBlock::Text { text } if text == IMAGE_OMITTED_NOTE));
+        assert!(
+            matches!(&blocks[1], ContentBlock::Text { text, .. } if text == IMAGE_OMITTED_NOTE)
+        );
     }
 
     #[tokio::test]
@@ -2686,7 +2790,7 @@ mod tests {
         );
         assert!(matches!(
             adapt(&model, content.clone()).await.as_slice(),
-            [ContentBlock::Text { text }] if text == IMAGE_REFUSED_NOTE
+            [ContentBlock::Text { text, .. }] if text == IMAGE_REFUSED_NOTE
         ));
         assert_eq!(image_count(&adapt(&other, content.clone()).await), 1);
 
@@ -2735,7 +2839,7 @@ mod tests {
             user_with(png_block(32)),
             Message {
                 role: Role::Assistant,
-                content: vec![ContentBlock::Text { text: "ok".into() }],
+                content: vec![ContentBlock::text("ok")],
                 ..Default::default()
             },
             user_with(png_block(32)),
@@ -3113,6 +3217,13 @@ mod tests {
     #[test_case(ThinkingConfig::Effort(Minimal), "gemini-4-argon", ROOMY_OUTPUT, json!({"generationConfig": {"thinkingConfig": {"includeThoughts": true, "thinkingLevel": "low"}}}) ; "minimal_snaps_up_to_low_on_level_model")]
     #[test_case(ThinkingConfig::Effort(High), "gemini-4-argon", ROOMY_OUTPUT, json!({"generationConfig": {"thinkingConfig": {"includeThoughts": true, "thinkingLevel": "high"}}}) ; "high_level_model")]
     #[test_case(ThinkingConfig::Effort(XHigh), "gemini-3.6-flash", ROOMY_OUTPUT, json!({"generationConfig": {"thinkingConfig": {"includeThoughts": true, "thinkingLevel": "high"}}}) ; "xhigh_snaps_down_to_high_on_gemini_3")]
+    #[test_case(ThinkingConfig::Effort(Minimal), "gemini-3.5-flash-lite", ROOMY_OUTPUT, json!({"generationConfig": {"thinkingConfig": {"includeThoughts": true, "thinkingLevel": "minimal"}}}) ; "minimal_supported_on_gemini_3_5_flash_lite")]
+    #[test_case(ThinkingConfig::Effort(Minimal), "gemini-3.8-flash", ROOMY_OUTPUT, json!({"generationConfig": {"thinkingConfig": {"includeThoughts": true, "thinkingLevel": "low"}}}) ; "minimal_snaps_up_to_low_on_gemini_3_8_flash")]
+    #[test_case(ThinkingConfig::Effort(XHigh), "gemini-4-carbon", ROOMY_OUTPUT, json!({"generationConfig": {"thinkingConfig": {"includeThoughts": true, "thinkingLevel": "high"}}}) ; "xhigh_snaps_down_to_high_on_carbon")]
+    #[test_case(ThinkingConfig::Effort(XHigh), "gemini-4-neon", ROOMY_OUTPUT, json!({"generationConfig": {"thinkingConfig": {"includeThoughts": true, "thinkingLevel": "xhigh"}}}) ; "xhigh_preserved_on_neon")]
+    #[test_case(ThinkingConfig::Effort(Max), "gemini-4-hydrogen", ROOMY_OUTPUT, json!({"generationConfig": {"thinkingConfig": {"includeThoughts": true, "thinkingLevel": "xhigh"}}}) ; "max_snaps_down_to_xhigh_on_hydrogen")]
+    #[test_case(ThinkingConfig::Effort(Minimal), "gemini-helium", ROOMY_OUTPUT, json!({"generationConfig": {"thinkingConfig": {"includeThoughts": true, "thinkingLevel": "minimal"}}}) ; "minimal_supported_on_helium")]
+    #[test_case(ThinkingConfig::Effort(Max), "gemini-helium", ROOMY_OUTPUT, json!({"generationConfig": {"thinkingConfig": {"includeThoughts": true, "thinkingLevel": "xhigh"}}}) ; "max_snaps_down_to_xhigh_on_helium")]
     #[test_case(ThinkingConfig::Budget(32768), "gemini-pro-latest", ROOMY_OUTPUT, json!({"generationConfig": {"thinkingConfig": {"includeThoughts": true, "thinkingLevel": "high"}}}) ; "budget_maps_to_level_on_latest_alias")]
     fn thinking_apply_google_thinking(
         config: ThinkingConfig,
@@ -3371,6 +3482,11 @@ mod tests {
     #[test_case("claude-sonnet-5.5", ThinkingConfig::Effort(Minimal) ; "sonnet_5_5")]
     #[test_case("claude-fable-5-1", ThinkingConfig::Effort(Minimal) ; "fable")]
     #[test_case("claude-opus-4.8", ThinkingConfig::Off ; "opus_4_8_turns_it_off")]
+    #[test_case("gemini-4-carbon", ThinkingConfig::Effort(Minimal) ; "gemini_4_carbon_rises_to_minimal_floor")]
+    #[test_case("gemini-4-neon", ThinkingConfig::Effort(Minimal) ; "gemini_4_neon_rises_to_minimal_floor")]
+    #[test_case("gemini-helium", ThinkingConfig::Effort(Minimal) ; "gemini_helium_rises_to_minimal_floor")]
+    #[test_case("gemini-3.5-flash-lite", ThinkingConfig::Effort(Minimal) ; "gemini_3_5_flash_lite_rises_to_minimal_floor")]
+    #[test_case("gemini-2.5-pro", ThinkingConfig::Off ; "gemini_2_5_turns_it_off")]
     fn off_rises_to_minimal_where_the_model_thinks_by_default(
         model_id: &str,
         expected: ThinkingConfig,

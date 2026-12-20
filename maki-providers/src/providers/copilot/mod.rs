@@ -1312,7 +1312,7 @@ mod tests {
                     reasoning_id: None,
                     progress_update: false,
                 },
-                ContentBlock::Text { text: REPLY.into() },
+                ContentBlock::text(REPLY),
             ],
             ..Default::default()
         }];
@@ -1332,9 +1332,7 @@ mod tests {
             Message::user("first".into()),
             Message {
                 role: Role::Assistant,
-                content: vec![ContentBlock::Text {
-                    text: "reply".into(),
-                }],
+                content: vec![ContentBlock::text("reply")],
                 ..Default::default()
             },
             Message::user("latest".into()),

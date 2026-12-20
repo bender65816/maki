@@ -451,7 +451,7 @@ async fn export(
 /// `content` lists blocks:
 ///
 /// ```text
-/// { type = "text", text }
+/// { type = "text", text, thought_signature? }
 /// { type = "thinking", thinking, signature? }
 /// { type = "redacted_thinking", data }
 /// { type = "tool_use", id, name, input, thought_signature? }
@@ -1812,9 +1812,7 @@ mod tests {
                 Message::user(FIRST.into()),
                 Message {
                     role: Role::Assistant,
-                    content: vec![ContentBlock::Text {
-                        text: ANSWER.into(),
-                    }],
+                    content: vec![ContentBlock::text(ANSWER)],
                     ..Default::default()
                 },
             ],
@@ -2021,7 +2019,7 @@ mod tests {
                     cwd: Some(FACTS_CWD.into()),
                     ..Default::default()
                 })),
-                content: vec![ContentBlock::Text { text: TEXT.into() }],
+                content: vec![ContentBlock::text(TEXT)],
                 ..Default::default()
             },
             Message {
@@ -2033,7 +2031,7 @@ mod tests {
                 ],
                 ..Default::default()
             },
-            assistant(vec![ContentBlock::Text { text: TEXT.into() }]),
+            assistant(vec![ContentBlock::text(TEXT)]),
         ]
     }
 
@@ -2066,9 +2064,7 @@ mod tests {
         let mut session = StoredSession::new(MODEL, FACTS_CWD);
         session.replace_messages(vec![
             Message::user("old question".into()),
-            assistant(vec![ContentBlock::Text {
-                text: "old answer".into(),
-            }]),
+            assistant(vec![ContentBlock::text("old answer")]),
         ]);
         let id = store_new(session, &dir).unwrap();
 
@@ -2169,9 +2165,7 @@ mod tests {
         let mut session = StoredSession::new(MODEL, FACTS_CWD);
         session.replace_messages(vec![
             Message::user("start".into()),
-            assistant(vec![ContentBlock::Text {
-                text: "answer".into(),
-            }]),
+            assistant(vec![ContentBlock::text("answer")]),
         ]);
         let id = store_new(session, &dir).unwrap();
 
@@ -2257,9 +2251,7 @@ mod tests {
         let mut session = StoredSession::new(MODEL, FACTS_CWD);
         session.replace_messages(vec![
             Message::user("start".into()),
-            assistant(vec![ContentBlock::Text {
-                text: "answer".into(),
-            }]),
+            assistant(vec![ContentBlock::text("answer")]),
         ]);
         let id = store_new(with_plugin_subagent(session, "started"), &dir).unwrap();
 
@@ -2456,9 +2448,7 @@ mod tests {
             json_of(&lua, archived),
             serde_json::to_value([
                 Message::user("old question".into()),
-                assistant(vec![ContentBlock::Text {
-                    text: "old answer".into(),
-                }]),
+                assistant(vec![ContentBlock::text("old answer")]),
             ])
             .unwrap()
         );

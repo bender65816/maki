@@ -8553,7 +8553,7 @@ impl Provider for TurnThenPark {
                     ..Default::default()
                 },
                 stop_reason: Some(StopReason::ToolUse),
-                input_transformations: Vec::new(),
+                ..Default::default()
             })
         })
     }
@@ -9066,12 +9066,7 @@ impl Provider for CallOnce {
     ) -> BoxFuture<'a, Result<StreamResponse, AgentError>> {
         let _ = self.requests.send(messages.to_vec());
         let (block, stop) = if self.asked.swap(true, Ordering::SeqCst) {
-            (
-                ContentBlock::Text {
-                    text: CALL_ONCE_DONE.into(),
-                },
-                StopReason::EndTurn,
-            )
+            (ContentBlock::text(CALL_ONCE_DONE), StopReason::EndTurn)
         } else {
             (
                 ContentBlock::tool_use(CALL_ONCE_TOOL_USE_ID, self.tool, self.input.clone()),
@@ -9087,7 +9082,7 @@ impl Provider for CallOnce {
                 },
                 usage: TokenUsage::default(),
                 stop_reason: Some(stop),
-                input_transformations: Vec::new(),
+                ..Default::default()
             })
         })
     }

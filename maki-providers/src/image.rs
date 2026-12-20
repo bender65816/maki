@@ -56,13 +56,12 @@ pub(crate) enum Fix {
     Drop,
 }
 
-/// The formats a provider will take. Anything else has to be transcoded,
-/// however well it decodes here.
+/// The formats every provider will take. Anything else (including GIF, which
+/// Gemini rejects in `inlineData`) is transcoded, however well it decodes here.
 fn media_type(format: ImageFormat) -> Option<ImageMediaType> {
     Some(match format {
         ImageFormat::Png => ImageMediaType::Png,
         ImageFormat::Jpeg => ImageMediaType::Jpeg,
-        ImageFormat::Gif => ImageMediaType::Gif,
         ImageFormat::WebP => ImageMediaType::Webp,
         _ => return None,
     })
@@ -408,5 +407,17 @@ mod tests {
     #[test_case(SHORTER_THAN_A_GROUP ; "shorter_than_one_base64_group")]
     fn an_unreadable_prefix_gives_up_rather_than_panicking(data: &str) {
         assert!(probe_prefix(data).is_none());
+    }
+
+    #[tokio::test]
+    async fn gif_is_transcoded_to_png_for_wire_safety() {
+        let img = DynamicImage::new_rgb8(16, 16);
+        let mut gif_bytes = Vec::new();
+        img.write_to(&mut Cursor::new(&mut gif_bytes), ImageFormat::Gif)
+            .unwrap();
+        let source = ImageSource::new(ImageMediaType::Gif, Arc::from(STANDARD.encode(&gif_bytes)));
+        let fixed = rewrite(&source).await;
+        assert_eq!(fixed.media_type, ImageMediaType::Png);
+        assert_eq!(dimensions(&fixed), (16, 16));
     }
 }
