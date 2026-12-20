@@ -3,7 +3,7 @@ use std::collections::hash_map::Entry;
 use std::fmt::Write as _;
 use std::io::{Cursor, IsTerminal, stdout};
 use std::num::NonZeroU16;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::sync::mpsc::Sender;
 use std::sync::{LazyLock, Mutex};
 
@@ -44,7 +44,9 @@ const ITERM2_SUFFIX: &str = "\x07\x1b8\x1b[1C";
 const ITERM2_JPEG_QUALITIES: [u8; 3] = [85, 70, 55];
 /// Keeps base64 OSC 1337 payloads safely below iTerm2's 1 MiB OSC truncation limit.
 const MAX_ITERM2_IMAGE_BYTES: usize = 512 * 1024;
+const NO_TRACKED_FONT: u32 = 0;
 static GENERATION: AtomicU64 = AtomicU64::new(0);
+static LAST_FONT_SIZE: FontTracker = FontTracker::new();
 
 /// Decoding gets a thread of its own rather than the highlight one: that one
 /// is single threaded to bound syntect's regex cache, and a multi-megabyte
@@ -59,6 +61,35 @@ pub(crate) fn generation() -> u64 {
     GENERATION.load(Ordering::Relaxed)
 }
 
+struct FontTracker(AtomicU32);
+
+impl FontTracker {
+    const fn new() -> Self {
+        Self(AtomicU32::new(NO_TRACKED_FONT))
+    }
+
+    fn record(&self, font: FontSize) {
+        self.0.store(pack_font_size(font), Ordering::Relaxed);
+    }
+
+    fn clear(&self) {
+        self.0.store(NO_TRACKED_FONT, Ordering::Relaxed);
+    }
+
+    fn is_active(&self) -> bool {
+        self.0.load(Ordering::Relaxed) != NO_TRACKED_FONT
+    }
+
+    fn changed(&self, font: FontSize) -> bool {
+        let previous = self.0.load(Ordering::Relaxed);
+        previous != NO_TRACKED_FONT && previous != pack_font_size(font)
+    }
+}
+
+fn pack_font_size(font: FontSize) -> u32 {
+    (u32::from(font.width) << 16) | u32::from(font.height)
+}
+
 #[derive(Clone)]
 pub(crate) enum ImagePicker {
     Ratatui(Picker),
@@ -67,18 +98,19 @@ pub(crate) enum ImagePicker {
 
 pub(crate) fn picker(inline_images: bool) -> Option<ImagePicker> {
     if !inline_images || !stdout().is_terminal() {
+        LAST_FONT_SIZE.clear();
         return None;
     }
-    let font = crossterm::terminal::window_size()
-        .ok()
-        .filter(|size| size.columns > 0 && size.rows > 0)
-        .map(|size| FontSize::new(size.width / size.columns, size.height / size.rows))
-        .filter(|font| font.width > 0 && font.height > 0)
-        .unwrap_or(FALLBACK_FONT_SIZE);
+    let font = current_font_size();
     if terminal::tmux_control_mode() {
+        LAST_FONT_SIZE.record(font);
         return Some(ImagePicker::TmuxControl(font));
     }
-    let protocol = terminal::caps().image_protocol?;
+    let Some(protocol) = terminal::caps().image_protocol else {
+        LAST_FONT_SIZE.clear();
+        return None;
+    };
+    LAST_FONT_SIZE.record(font);
     #[allow(deprecated)]
     let mut picker = Picker::from_fontsize(font);
     picker.set_protocol_type(protocol);
@@ -168,6 +200,31 @@ impl InlineProtocol {
             self,
             Self::TmuxIterm2(_) | Self::Ratatui(SlicedProtocol::Sliced(_))
         )
+    }
+}
+
+pub(crate) fn invalidate_if_font_changed() {
+    if LAST_FONT_SIZE.is_active() && LAST_FONT_SIZE.changed(current_font_size()) {
+        invalidate();
+    }
+}
+
+fn current_font_size() -> FontSize {
+    crossterm::terminal::window_size()
+        .ok()
+        .map(|size| font_size_from_window(size.columns, size.rows, size.width, size.height))
+        .unwrap_or(FALLBACK_FONT_SIZE)
+}
+
+fn font_size_from_window(columns: u16, rows: u16, width: u16, height: u16) -> FontSize {
+    if columns == 0 || rows == 0 {
+        return FALLBACK_FONT_SIZE;
+    }
+    let font = FontSize::new(width / columns, height / rows);
+    if font.width > 0 && font.height > 0 {
+        font
+    } else {
+        FALLBACK_FONT_SIZE
     }
 }
 
@@ -471,7 +528,8 @@ mod tests {
     use tokio::sync::oneshot;
 
     use super::{
-        ITERM2_PREFIX, ITERM2_SUFFIX, ImagePicker, ImageState, InlineImage, InlineProtocol, encode,
+        FALLBACK_FONT_SIZE, FontTracker, ITERM2_PREFIX, ITERM2_SUFFIX, ImagePicker, ImageState,
+        InlineImage, InlineProtocol, encode, font_size_from_window,
     };
     use crate::repaint::Dirty;
 
@@ -580,5 +638,38 @@ mod tests {
         assert!(!seq.contains("\x1bPtmux;"));
         assert!(seq.ends_with(ITERM2_SUFFIX));
         Ok(())
+    }
+
+    #[test_case(112, 52, 1792, 1664, FontSize::new(16, 32) ; "pixel_dimensions_divide_into_cell_metrics")]
+    #[test_case(80, 24, 0, 0, FALLBACK_FONT_SIZE ; "zero_pixels_fall_back")]
+    #[test_case(0, 0, 800, 600, FALLBACK_FONT_SIZE ; "zero_grid_falls_back")]
+    fn window_metrics_resolve_font_size(
+        columns: u16,
+        rows: u16,
+        width: u16,
+        height: u16,
+        expected: FontSize,
+    ) {
+        let actual = font_size_from_window(columns, rows, width, height);
+        assert_eq!(
+            (actual.width, actual.height),
+            (expected.width, expected.height)
+        );
+    }
+
+    #[test]
+    fn font_tracker_flags_cell_metric_changes_and_ignores_same_metrics() {
+        let tracker = FontTracker::new();
+        assert!(!tracker.is_active());
+        assert!(!tracker.changed(FontSize::new(16, 32)));
+
+        tracker.record(FontSize::new(16, 32));
+        assert!(tracker.is_active());
+        assert!(!tracker.changed(FontSize::new(16, 32)));
+        assert!(tracker.changed(FontSize::new(18, 36)));
+
+        tracker.clear();
+        assert!(!tracker.is_active());
+        assert!(!tracker.changed(FontSize::new(18, 36)));
     }
 }
