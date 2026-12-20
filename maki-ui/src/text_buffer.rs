@@ -1681,6 +1681,7 @@ impl TextBuffer {
         match code {
             KeyCode::Backspace | KeyCode::Char('w') if ctrl => self.remove_word_before_cursor(),
             KeyCode::Delete if ctrl => self.delete_word_after_cursor(),
+            KeyCode::Char('u') if ctrl => self.kill_to_start_of_line(),
             KeyCode::Char('k') if ctrl => self.kill_to_end_of_line(),
             KeyCode::Backspace if alt => self.remove_word_before_cursor(),
             KeyCode::Delete | KeyCode::Char('d') if alt => self.delete_word_after_cursor(),
@@ -2044,6 +2045,7 @@ mod tests {
     #[test_case(plain(KeyCode::F(1)),            EditResult::Ignored ; "plain_ignored")]
     #[test_case(ctrl(KeyCode::Char('e')),        EditResult::Moved   ; "ctrl_e_moved")]
     #[test_case(ctrl(KeyCode::Char('k')),        EditResult::Changed ; "ctrl_changed")]
+    #[test_case(ctrl(KeyCode::Char('u')),        EditResult::Changed ; "ctrl_u_changed")]
     #[test_case(ctrl(KeyCode::Char('a')),        EditResult::Moved   ; "ctrl_moved")]
     #[test_case(ctrl(KeyCode::Char('z')),        EditResult::Ignored ; "ctrl_ignored")]
     #[test_case(alt(KeyCode::Backspace),         EditResult::Changed ; "alt_changed")]

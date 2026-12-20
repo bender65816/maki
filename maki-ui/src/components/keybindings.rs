@@ -53,8 +53,6 @@ pub mod key {
     pub const SESSIONS: Bind = ctrl_bind!("P");
     pub const TASKS: Bind = ctrl_bind!("X");
     pub const BACKGROUND: Bind = ctrl_bind!("B");
-    pub const SCROLL_HALF_UP: Bind = ctrl_bind!("U");
-    pub const SCROLL_HALF_DOWN: Bind = ctrl_bind!("D");
     pub const SCROLL_PAGE_UP: Bind = Bind {
         code: KeyCode::PageUp,
         modifiers: KeyModifiers::NONE,
@@ -75,6 +73,7 @@ pub mod key {
     };
     pub const POP_QUEUE: Bind = ctrl_bind!("Q");
     pub const DELETE_WORD: Bind = ctrl_bind!("W");
+    pub const DELETE_LINE: Bind = ctrl_bind!("U");
     pub const SEARCH: Bind = ctrl_bind!("F");
     pub const FORK: Bind = ctrl_bind!("F");
     pub const FILE_PICKER: Bind = ctrl_bind!("S");
@@ -290,6 +289,11 @@ pub const KEYBINDS: &[Keybind] = &[
         Ctx::Editing,
     ),
     kb(
+        KeyLabel::MacAlt(key::DELETE_LINE.label, "⌘⌫"),
+        "Delete to start of line",
+        Ctx::Editing,
+    ),
+    kb(
         KeyLabel::MacMulti(&["Alt+←", "Alt+→"], &["⌥←", "⌥→"]),
         "Move word left / right",
         Ctx::Editing,
@@ -306,11 +310,6 @@ pub const KEYBINDS: &[Keybind] = &[
     kb(
         KeyLabel::Alt("Home", "End"),
         "Jump to start/end of line",
-        Ctx::Editing,
-    ),
-    kb(
-        KeyLabel::Alt(key::SCROLL_HALF_UP.label, key::SCROLL_HALF_DOWN.label),
-        "Scroll half page up / down",
         Ctx::Editing,
     ),
     kb(
@@ -355,11 +354,6 @@ pub const KEYBINDS: &[Keybind] = &[
     kb(
         KeyLabel::Alt("PageUp", "PageDown"),
         "Scroll page up / down",
-        Ctx::Picker,
-    ),
-    kb(
-        KeyLabel::Alt(key::SCROLL_HALF_UP.label, key::SCROLL_HALF_DOWN.label),
-        "Scroll half page up / down",
         Ctx::Picker,
     ),
     single(

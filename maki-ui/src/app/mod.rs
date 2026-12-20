@@ -1474,16 +1474,6 @@ impl App {
         if key::BACKGROUND.matches(key) {
             return Some(self.run_builtin(BuiltinAction::Background));
         }
-        if key::SCROLL_HALF_UP.matches(key) {
-            let half = self.chats[self.active_chat].half_page();
-            self.active_chat().scroll(half);
-            return Some(vec![]);
-        }
-        if key::SCROLL_HALF_DOWN.matches(key) {
-            let half = self.chats[self.active_chat].half_page();
-            self.active_chat().scroll(-half);
-            return Some(vec![]);
-        }
         if key::SCROLL_TOP.matches(key) {
             self.active_chat().scroll_to_top();
             return Some(vec![]);

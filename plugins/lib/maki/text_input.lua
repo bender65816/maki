@@ -240,6 +240,16 @@ function TextInput.kill_to_end_of_line(self: TextInput)
   return R.CHANGED
 end
 
+function TextInput.kill_to_start_of_line(self: TextInput)
+  if self.col == 0 then
+    return R.IGNORED
+  end
+  local ln = self.lines[self.line]
+  self.lines[self.line] = ln:sub(self.col + 1)
+  self.col = 0
+  return R.CHANGED
+end
+
 function TextInput.move_left(self: TextInput)
   if self.col > 0 then
     self.col = prev_codepoint_boundary(self.lines[self.line], self.col)
@@ -388,6 +398,7 @@ local KEYMAP: { [string]: (TextInput) -> Result } = {
   ["<M-Del>"] = TextInput.delete_word_after,
   ["<M-d>"] = TextInput.delete_word_after,
   ["<C-k>"] = TextInput.kill_to_end_of_line,
+  ["<C-u>"] = TextInput.kill_to_start_of_line,
   ["<Space>"] = TextInput.insert_space,
 }
 

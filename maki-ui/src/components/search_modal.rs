@@ -107,6 +107,14 @@ impl SearchModal {
                 self.move_down();
                 SearchAction::Navigate
             }
+            KeyCode::PageUp => {
+                self.page_up();
+                SearchAction::Navigate
+            }
+            KeyCode::PageDown => {
+                self.page_down();
+                SearchAction::Navigate
+            }
             _ => {
                 if key::DELETE_WORD.matches(key) {
                     self.search.remove_word_before_cursor();
@@ -131,6 +139,22 @@ impl SearchModal {
     fn move_down(&mut self) {
         if !self.matches.is_empty() {
             self.selected = (self.selected + 1) % self.matches.len();
+            self.ensure_visible();
+        }
+    }
+
+    fn page_up(&mut self) {
+        if !self.matches.is_empty() {
+            let page = self.viewport_height.max(1);
+            self.selected = self.selected.saturating_sub(page);
+            self.ensure_visible();
+        }
+    }
+
+    fn page_down(&mut self) {
+        if !self.matches.is_empty() {
+            let page = self.viewport_height.max(1);
+            self.selected = (self.selected + page).min(self.matches.len() - 1);
             self.ensure_visible();
         }
     }
